@@ -1,4 +1,4 @@
-name: CI & Standalone Release
+name: Cross-platform CI and release
 
 on:
   push:
@@ -7,26 +7,65 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+  CGO_ENABLED: "0"
+  AGY_E2E_LIVE: "0"
 
 jobs:
-  build-and-test:
-    runs-on: windows-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: "stable"
-      - name: Go vet
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the Windows overlay for integration tests
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: go vet ./...
-      - name: Run unit tests (no overlay assets required)
+        run: |
+          .\scripts\fetch-assets.ps1
+          .\scripts\build-standalone.ps1 -Assets .build\assets
+          "AGY_CLONE_BIN=$((Resolve-Path bin\slim-agy.exe).Path)" >> $env:GITHUB_ENV
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build five binaries and checksums
+        shell: pwsh
+        run: |
+          .\scripts\fetch-assets.ps1
+          .\scripts\build-release.ps1
+      - name: Publish GitHub Release
         shell: pwsh
         env:
-          AGY_E2E_LIVE: "0"
-        run: go test -count=1 ./internal/... ./tests -skip "^TestStandalone"
-      - name: Build base Windows binary
-        shell: pwsh
-        env:
-          CGO_ENABLED: "0"
-        run: go build -buildvcs=false -trimpath -ldflags="-s -w" -o bin/slim-agy-base.exe ./cmd/agy-clone
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = (Get-ChildItem -LiteralPath bin\release -File).FullName
+          if ($assets.Count -ne 6) { throw 'Expected five binaries and SHA256SUMS.txt' }
+          gh release create "$env:GITHUB_REF_NAME" @assets --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes

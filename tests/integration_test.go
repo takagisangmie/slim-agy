@@ -70,7 +70,7 @@ func TestAutoPermissionFallback(t *testing.T) {
 	for _, mode := range []string{"--sandbox", "--mode=auto"} {
 		srv := mock(t, func(i int, r provider.Request) provider.Block {
 			if i == 1 {
-				return call("run_command", `{"CommandLine":"Set-Content blocked.txt x"}`)
+				return call("run_command", `{"CommandLine":"echo x > blocked.txt"}`)
 			}
 			b := r.Messages[len(r.Messages)-1].Content[0]
 			if !b.IsError || !strings.Contains(b.Content, "unsandboxed") {
@@ -140,7 +140,7 @@ func TestCLISubcommands(t *testing.T) {
 	d := t.TempDir()
 	srv := mock(t, func(int, provider.Request) provider.Block { return message("ok") })
 	cli := func(args ...string) string { return runCLI(t, d, srv.URL, "", args...) }
-	check(t, strings.Contains(cli("--version"), "1.5.31") && strings.Contains(cli("help"), "json-schema"), "help")
+	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.31-slim.2" && strings.Contains(cli("help"), "json-schema"), "help")
 	cli("--prompt", "hello")
 	id := strings.TrimSpace(cli("conversations", "list"))
 	check(t, id != "", "no id")
@@ -167,7 +167,7 @@ func TestCLIRejectSchema(t *testing.T) {
 }
 func TestManageTaskInputAndKill(t *testing.T) {
 	r := runtimeAt(t)
-	v := execute(t, r, "run_command", tools.Args{CommandLine: "$v=[Console]::ReadLine(); 'reply-' + $v; Start-Sleep 30"})
+	v := execute(t, r, "run_command", tools.Args{CommandLine: inputCommand})
 	id := strings.TrimPrefix(strings.Fields(v.Text)[0], "TaskId=")
 	check(t, strings.Contains(execute(t, r, "manage_task", tools.Args{Action: "list"}).Text, id), "list")
 	execute(t, r, "manage_task", tools.Args{Action: "send_input", TaskID: id, Input: "hello\n"})

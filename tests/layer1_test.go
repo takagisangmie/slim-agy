@@ -10,7 +10,6 @@ import (
 	"agy/internal/telemetry"
 	"agy/internal/tools"
 	"agy/prompts"
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,11 +23,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -148,69 +145,25 @@ func TestCommandBudgets(t *testing.T) {
 	check(t, tools.WaitMillis(0) == 500 && tools.WaitMillis(20000) == 10000 && tools.WaitMillis(700) == 700 && tools.Args{}.MaxTimeoutMs == 0 && len(tools.Preview(strings.Repeat("x", 50000))) == 46080, "budgets")
 	r := runtimeAt(t)
 	start := time.Now()
-	res := execute(t, r, "run_command", tools.Args{CommandLine: "Start-Sleep -Milliseconds 850; 'complete'"})
+	res := execute(t, r, "run_command", tools.Args{CommandLine: slowCommand})
 	check(t, time.Since(start) >= 490*time.Millisecond && strings.Contains(res.Text, "RUNNING"), time.Since(start), res)
 	id := strings.TrimPrefix(strings.Fields(res.Text)[0], "TaskId=")
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	must(t, r.Manager.WaitForConversationFullyIdle(ctx, r.ID))
 	check(t, strings.Contains(execute(t, r, "manage_task", tools.Args{Action: "status", TaskID: id}).Text, "complete"), id)
-	res = execute(t, r, "run_command", tools.Args{CommandLine: "'x' * 10000; 'tail-ok'", Sync: true})
+	res = execute(t, r, "run_command", tools.Args{CommandLine: longCommand, Sync: true})
 	check(t, strings.Index(res.Text, "\n[truncated") == 8192 && strings.Contains(res.Text, "ByteOffset=8192"), len(res.Text))
 	_, p, _ := strings.Cut(res.Text, "Path=")
 	p, _, _ = strings.Cut(p, " ")
 	out := execute(t, r, "read_file", tools.Args{Path: p, ByteOffset: 8192})
 	check(t, strings.Contains(out.Text, "tail-ok"), len(out.Text))
 }
-func TestWindowsJobTree(t *testing.T) {
-	t.Run("preferred", verifyWindowsJobTree)
-	t.Run("windows-powershell", func(t *testing.T) {
-		t.Setenv("PATH", windowsOnly)
-		check(t, strings.EqualFold(filepath.Base(tools.ShellPath()), "powershell.exe"), tools.ShellPath())
-		verifyWindowsJobTree(t)
-	})
-}
-func verifyWindowsJobTree(t *testing.T) {
-	check(t, security.JobFlags == 0x2000, "job limit flags")
-	j, e := security.NewJob()
-	must(t, e)
-	cmd := tools.Shell(`$p=Start-Process -WindowStyle Hidden -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -ArgumentList '-NoProfile','-Command','Start-Sleep 60' -PassThru; Write-Output $p.Id; Start-Sleep 60`)
-	pipe, e := cmd.StdoutPipe()
-	must(t, e)
-	must(t, j.Start(cmd))
-	var once sync.Once
-	closeJob := func() { once.Do(func() { must(t, j.Close()) }) }
-	defer closeJob()
-	timer := time.AfterFunc(10*time.Second, closeJob)
-	defer timer.Stop()
-	line, e := bufio.NewReader(pipe).ReadString('\n')
-	must(t, e)
-	pid, e := strconv.Atoi(strings.TrimSpace(line))
-	must(t, e)
-	child, e := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
-	must(t, e)
-	defer syscall.CloseHandle(child)
-	status, e := syscall.WaitForSingleObject(child, 0)
-	must(t, e)
-	check(t, status == syscall.WAIT_TIMEOUT, "child not running")
-	parent, e := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(cmd.Process.Pid))
-	must(t, e)
-	defer syscall.CloseHandle(parent)
-	status, e = syscall.WaitForSingleObject(parent, 0)
-	must(t, e)
-	check(t, status == syscall.WAIT_TIMEOUT, "parent not running")
-	closeJob()
-	for label, h := range map[string]syscall.Handle{"parent": parent, "child": child} {
-		status, e = syscall.WaitForSingleObject(h, 5000)
-		must(t, e)
-		check(t, status == syscall.WAIT_OBJECT_0, label, "survived", pid)
-	}
-	_ = cmd.Wait()
-	t.Log("PSEC exports available", security.PSECAvailable())
-}
 func TestCommandTimeout(t *testing.T) {
 	r := runtimeAt(t)
-	_, e := r.Execute(t.Context(), "run_command", []byte(`{"CommandLine":"Start-Sleep 30","MaxTimeoutMs":100,"Sync":true}`))
+	raw, err := json.Marshal(tools.Args{CommandLine: timeoutCommand, MaxTimeoutMs: 100, Sync: true})
+	must(t, err)
+	_, e := r.Execute(t.Context(), "run_command", raw)
 	check(t, errors.Is(e, context.DeadlineExceeded), e)
 }
 func TestCronCondition(t *testing.T) {
@@ -231,25 +184,12 @@ func TestCronCondition(t *testing.T) {
 }
 func TestWorkflowPython(t *testing.T) {
 	r := runtimeAt(t)
-	py, e := exec.LookPath("python")
-	if e != nil {
-		// Exercise the same explicit interpreter path even on a build host
-		// with only Go and the two distribution assets installed.
-		s := packedCLI(t)
-		srv := mock(t, func(i int, _ provider.Request) provider.Block {
-			if i == 1 {
-				return call("run_workflow", `{"Script":"print(42)","Sync":true}`)
-			}
-			return message("done")
-		})
-		check(t, strings.Contains(s.run(t, srv.URL), "42"), "embedded workflow failed")
-		py = filepath.Join(s.cache, "agy-clone", "python", s.entries[1].SHA256[:16], "python.exe")
-	}
+	py := testPython(t)
 	t.Setenv("ANTIGRAVITY_PYTHON", py)
 	v := execute(t, r, "run_workflow", tools.Args{Script: "print(40 + 2)", Sync: true})
 	check(t, strings.Contains(v.Text, "42"), v)
 	raw, _ := json.Marshal(tools.Args{Script: strings.Repeat("x", 1048577)})
-	_, e = r.Execute(t.Context(), "run_workflow", raw)
+	_, e := r.Execute(t.Context(), "run_workflow", raw)
 	check(t, e != nil, "oversize")
 }
 func TestAgentDepthAndCaps(t *testing.T) {
@@ -283,7 +223,7 @@ func TestPermissions(t *testing.T) {
 	}
 	check(t, s.Effective[0].Access == security.Deny && s.Effective[2].Access == security.Ask && s.Effective[3].Access == security.Allow, s.Effective)
 	check(t, s.Decide(security.Resource{Action: "command", Target: "echo a"}) == security.Deny && s.Decide(security.Resource{Action: "unsandboxed", Target: "echo a"}) == security.Ask, "action distinction")
-	for _, shell := range []string{"cmd", "pwsh", "PowerShell.exe"} {
+	for _, shell := range []string{"cmd", "pwsh", "PowerShell.exe", "/bin/sh", "/bin/bash"} {
 		r := security.Resource{Action: "command", Shell: shell, Target: "echo a more"}
 		r.Normalize()
 		check(t, r.RequireExactMatch && s.Decide(r) == security.Ask, shell)

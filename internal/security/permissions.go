@@ -89,7 +89,7 @@ func splitPowerShell(line string) ([]string, error) {
 }
 func (r *Resource) Normalize() {
 	shell := strings.TrimSuffix(strings.ToLower(filepath.Base(r.Shell)), ".exe")
-	if shell == "cmd" || shell == "pwsh" || shell == "powershell" {
+	if shell == "bash" || shell == "sh" || shell == "cmd" || shell == "pwsh" || shell == "powershell" {
 		r.RequireExactMatch = true
 	}
 	if _, e := splitPowerShell(r.Target); e != nil {
@@ -209,7 +209,7 @@ func Resolve(roots []string, path string, write bool) (string, error) {
 			continue
 		}
 		cur := root
-		for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 			cur = filepath.Join(cur, part)
 			st, e := os.Lstat(cur)
 			if os.IsNotExist(e) {

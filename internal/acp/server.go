@@ -3,6 +3,7 @@ package acp
 import (
 	"agy/internal/cascade"
 	"agy/internal/security"
+	"agy/internal/version"
 	"bufio"
 	"context"
 	"encoding/json"
@@ -56,7 +57,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		id := q.Params.SessionID
 		switch q.Method {
 		case "initialize":
-			ok(q.ID, obj{"protocolVersion": 1, "agentInfo": obj{"name": "agy-clone", "version": "1.5.31"}, "agentCapabilities": obj{"loadSession": true, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
+			ok(q.ID, obj{"protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
 		case "initialized", "notifications/initialized":
 		case "session/new":
 			id = cascade.ID()

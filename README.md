@@ -1,67 +1,118 @@
 # slim-agy
 
-**A zero-dependency, API-key-native, single-file clean-room Go coding CLI** tracking upstream **`1.5.31`** (`1.5.31-slim.1`).
+**`1.5.31-slim.2`** is an independent Go coding CLI for Windows, macOS and Linux. The CLI uses only the Go standard library. Each release provides five native executables and a `SHA256SUMS.txt` manifest.
 
-> **12.46× smaller** than the upstream 293.9 MiB binary (**23.6 MiB** single Windows x64 `.exe`, pure Go standard library + SHA-256-verified PE Overlay bundling `rg.exe` & official PSF `Python 3.13.3` — zero host Go/Python/Git/rg/pwsh required).
->
 > Part of the `slim-*` clean-room coding agent family:
 > - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.348-slim.1`, 88.3 MiB — Node 24 SEA · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.31-slim.1`, 23.6 MiB — Go PE Overlay + Python 3.13.3 + `rg` · Cascade · Swarm · `update_steps` · ACP)
+> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.31-slim.2`, Windows, macOS and Linux · Cascade · Swarm · `update_steps` · ACP)
 > - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.177.4-slim.1`, 11.2 MiB — Go PE Overlay + `rg` · 42× smaller · Responses/Chat/Messages · `apply_patch`)
 
----
+## Install / 安装
 
-## Highlights / 核心特性
+Download the binary for your operating system and CPU together with `SHA256SUMS.txt` from the same [GitHub Release](https://github.com/takagisangmie/slim-agy/releases).
 
-- **Direct API Key Access (Dual Protocol / 双协议直连)**
-  - **Anthropic Messages API** (`/v1/messages`, `x-api-key`) & **OpenAI Chat Completions API** (`/v1/chat/completions`, `Authorization: Bearer`, works with OpenAI, DeepSeek, OpenRouter, Ollama, vLLM).
-  - Precedence: CLI flags (`--provider`, `--api-key`, `--base-url`, `--model`) → Env (`ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`, `AGY_PROVIDER`) → Persisted auth with **Windows per-user DACL** (`auth login [--global]` / `/login` / `/config`).
-- **Zero-Host-Dependency PE Overlay (`AGYOVL01`)**
-  - Stripped Go PE (~9.3 MiB) + verified embedded `rg.exe` (3.89 MiB) + embedded official PSF `Python 3.13.3` (10.38 MiB) unpacked on demand with SHA-256 tamper checks into `%LOCALAPPDATA%\agy-clone\`.
-  - Shell fallback: `pwsh` → Windows PowerShell 5.1 (UTF-8) → `cmd.exe` with **Win32 Job Object (`0x2000`)** process-tree cleanup; isolation fallback: `git worktree` → `dircopy`.
-- **Full Agent Harness (`1.5.31+` feature alignment)**
-  - **Cascade & OneHarness**: 9-state step machine, concurrent sibling read groups, JSONL WAL + snapshots + fork/rewind/compact, `--output-format stream-json`, `--json-schema`, and **`acp`** (Agent Client Protocol stdio JSON-RPC).
-  - **Agent Skills (`SKILL.md`)**: progressive discovery across `.agents/skills/`, `.agent/skills/`, and `~/.agents/skills/` + `skills` / `/skills`.
-  - **Interactive & Multi-Agent Tools**: **`update_steps`** live checklist, **`ask_question`**, **`run_workflow`** (runs real Python 3.13.3 out of the box), **Enhanced `swarm`** (`add` with `fork`/`tasks`/`n`, `status`, `model` group/`all` hot-switch & stopped-worker revival, `kill`), `/swarm`, `/agents`, `/usage` (deduplicated local billing), `/changelog`, Hooks & HTTP MCP.
+| Platform | Download |
+| --- | --- |
+| Windows x64 | `slim-agy-windows-amd64.exe` |
+| macOS on Apple silicon | `slim-agy-darwin-arm64` |
+| macOS on Intel | `slim-agy-darwin-amd64` |
+| Linux x86-64 | `slim-agy-linux-amd64` |
+| Linux ARM64 | `slim-agy-linux-arm64` |
 
----
+### macOS and Linux
 
-## Quick Start / 快速开始
+Run the following in the directory containing the two downloaded files. The commands select the native executable, check its digest, and install it for the current user.
 
-Download `slim-agy.exe` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases) and run anywhere on Windows 10/11 x64:
-
-```powershell
-# 1) Configure your API key
-.\slim-agy.exe auth login --provider openai --base-url https://api.deepseek.com --model deepseek-chat
-# Or Anthropic Messages API:
-.\slim-agy.exe auth login --provider anthropic --model claude-sonnet-4-6
-
-# 2) Inspect status & skills
-.\slim-agy.exe auth status
-.\slim-agy.exe skills
-
-# 3) Run single-shot, ACP server, or interactive REPL
-.\slim-agy.exe -p "Inspect the workspace and run tests"
-.\slim-agy.exe acp
-.\slim-agy.exe
+```sh
+(
+  set -eu
+  os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  case "$(uname -m)" in
+    arm64|aarch64) arch=arm64 ;;
+    x86_64) arch=amd64 ;;
+    *) echo "Unsupported CPU" >&2; exit 1 ;;
+  esac
+  file="slim-agy-$os-$arch"
+  entry=$(grep "  $file$" SHA256SUMS.txt)
+  if [ "$os" = darwin ]; then
+    printf '%s\n' "$entry" | shasum -a 256 -c -
+  else
+    printf '%s\n' "$entry" | sha256sum -c -
+  fi
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "$file" "$HOME/.local/bin/slim-agy"
+)
+export PATH="$HOME/.local/bin:$PATH"
+slim-agy --version
 ```
 
----
+Add the `export PATH` line to your shell profile to keep the command available in new terminals. The macOS build is not notarized.
 
-## Build & Verify from Source / 从源码构建与验证
+### Windows
 
-Requires Windows amd64 Go 1.24+ (zero external `go.mod` deps). To pack the full single-file overlay, place `rg.exe` and `python-3.13.3-embed-amd64.zip` (hashes in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) in an assets directory and pass `-Assets`:
+Run in PowerShell from the download directory.
 
 ```powershell
-$env:GOFLAGS = '-buildvcs=false'
-.\scripts\build-standalone.ps1 -Assets path\to\assets
+$file = 'slim-agy-windows-amd64.exe'
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+if ((Get-Content SHA256SUMS.txt) -notcontains "$hash  $file") { throw 'Checksum mismatch' }
+Copy-Item -LiteralPath $file -Destination .\slim-agy.exe
+.\slim-agy.exe --version
+```
+
+## Quick start / 快速开始
+
+Run these commands from your project. On Windows use `.\slim-agy.exe` if you have not added its directory to PATH.
+
+```sh
+slim-agy auth login --global --provider openai --base-url https://api.deepseek.com --model deepseek-chat
+slim-agy auth status
+slim-agy skills
+slim-agy -p "Inspect the workspace and summarize the test plan"
+slim-agy acp
+slim-agy
+```
+
+- Use `--provider anthropic` for Anthropic Messages or `--provider openai` for Chat Completions. Set a model supported by your endpoint. CLI flags override environment variables (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`), then workspace and user profiles.
+- `auth login` can read a key from the terminal with echo disabled, or from one line of standard input. Avoid placing keys in shell history. Profiles store plaintext in `.agy-clone/auth.json` under the workspace, or under the user home directory with `--global`. Windows restricts the DACL to the current account. Unix uses mode `0700` for the directory and `0600` for the atomically replaced file. Use `auth logout` with the corresponding scope to remove a profile.
+- The REPL includes `/login`, `/config`, `/skills`, `/swarm`, `/agents`, `/usage` and `/changelog`. Skills are discovered in `.agents/skills`, `.agent/skills` and `~/.agents/skills`. The agent loads skill bodies on demand.
+- Cascade supports JSONL history, checkpoints and forks. Tools include `update_steps`, `ask_question`, `run_workflow`, and Swarm with task splitting, history forks and model switching. JSON schemas, `--output-format stream-json`, hooks, HTTP MCP and ACP stdio are supported.
+
+## Platform behavior / 平台差异
+
+| Feature | macOS and Linux | Windows x64 release |
+| --- | --- | --- |
+| Shell | `bash -c`, then `sh -c` | `pwsh`, Windows PowerShell 5.1 with UTF-8, then `cmd.exe` |
+| Command cleanup | A dedicated process group per command, terminated on cancellation, timeout or shell exit | Windows Job Object with kill-on-close (`0x2000`) |
+| File search | System `rg` when available, otherwise Go | Verified embedded `rg.exe`, then system `rg` when the overlay is unavailable, with a Go fallback |
+| Python workflows | System `python3`, then `python`. Install Python 3 to use this tool | Bundled Python 3.13.3, then system `python.exe` or `py.exe` when unavailable |
+
+`--settings` with a `Python` path takes priority over `ANTIGRAVITY_PYTHON` and automatic interpreter selection. Only the Windows standalone package includes a PE overlay. It checks the embedded payloads and extracts them on demand under `%LOCALAPPDATA%\agy-clone`. Unix releases do not install Windows payloads. The cache helper uses `os.UserCacheDir()`.
+
+File tools enforce workspace boundaries, block links and protected paths including `.agy-clone`, and keep `.git` read-only. Process cleanup is not an OS sandbox. Approved commands execute with the current user's privileges. Processes that leave a Unix process group are outside that group's cleanup scope.
+
+## Build and verify / 构建与验证
+
+Use Go 1.27 or newer, as declared in `go.mod`. Unix source builds and tests use the native shell. Install Python 3 for the workflow integration test.
+
+```sh
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o slim-agy ./cmd/agy-clone
 go vet ./...
-go test -count=1 -v ./...
+go test -count=1 ./...
 ```
 
----
+For Windows, use PowerShell 7. The optional fetch script downloads the [ripgrep 16.0.0 Windows archive](https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0) and [Python 3.13.3 embeddable distribution](https://www.python.org/ftp/python/3.13.3/). The packer verifies both payloads using pinned SHA-256 values. To work offline, skip the fetch step and pass `-Assets` with a directory containing `rg.exe` and `python-3.13.3-embed-amd64.zip`.
 
-## Versioning & Disclaimer / 版本规范与免责声明
+```powershell
+.\scripts\fetch-assets.ps1
+.\scripts\build-standalone.ps1 -Assets .build\assets
+go vet ./...
+go test -count=1 ./...
+.\scripts\build-release.ps1
+```
 
-- **Versioning**: `<upstream-version>-slim.<patch>` (e.g., `1.5.31-slim.1` tracks upstream `1.5.31`).
-- **Disclaimer**: This is an independent clean-room implementation created for research and local API-key usage. It is **not affiliated with, endorsed by, or sponsored by Google**. No proprietary binaries, source code, or prompts from any commercial product are included. Licensed under [MIT](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The local standalone executable is `bin/slim-agy.exe`. The release script builds all five targets with `CGO_ENABLED=0` and writes the named binaries and `SHA256SUMS.txt` to `bin/release`. macOS binaries still use system libraries provided by macOS. [CI](.github/workflows/ci-release.yml) runs native vet and offline tests on Ubuntu, macOS and Windows. A pushed `v*` tag publishes the release only after all three jobs pass. Live model tests require separate opt-in.
+
+## License / 许可
+
+This independent clean-room implementation tracks upstream `1.5.31`. It is not affiliated with, endorsed by, or sponsored by Google. Licensed under [MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for the Windows overlay.

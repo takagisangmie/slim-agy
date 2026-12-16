@@ -144,7 +144,7 @@ var specs = map[string]string{
 	"search_files":          "Query! Path|Find file names or content containing Query.",
 	"search_transcript":     "Query!|Find text in this conversation.",
 	"computer_sandbox_read": "Path!|Read a workspace file.",
-	"run_command":           "CommandLine! Cwd WaitMsBeforeAsync:i MaxTimeoutMs:i IsDaemon:b Sync:b|Run PowerShell (cmd if PowerShell is absent). A running TaskId can be checked with manage_task. Sync waits for exit.",
+	"run_command":           "CommandLine! Cwd WaitMsBeforeAsync:i MaxTimeoutMs:i IsDaemon:b Sync:b|" + shellDescription + " A running TaskId can be checked with manage_task. Sync waits for exit.",
 	"run_workflow":          "Script ScriptPath Args:a Cwd WaitMsBeforeAsync:i Sync:b|Run one Python script or script path.",
 	"manage_task":           "Action! TaskId Input|Use list, status, send_input or kill.",
 	"schedule":              "DurationSeconds:i CronExpression Prompt! TimerCondition MaxIterations:i IsDaemon:b|Schedule a prompt by duration or five-field cron. Cancel early if TimerCondition file exists.",

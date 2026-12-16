@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -18,9 +19,13 @@ func TestWorkflowPythonPriority(t *testing.T) {
 	t.Setenv("AGY_DISABLE_EMBEDDED_PYTHON", "1")
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	for _, name := range []string{"py.exe", "python.exe"} {
+	names := []string{"python", "python3"}
+	if runtime.GOOS == "windows" {
+		names = []string{"py.exe", "python.exe"}
+	}
+	for _, name := range names {
 		path := filepath.Join(dir, name)
-		if e := os.WriteFile(path, nil, 0600); e != nil {
+		if e := os.WriteFile(path, nil, 0700); e != nil {
 			t.Fatal(e)
 		}
 		if p, e := workflowPython(""); e != nil || p != path {

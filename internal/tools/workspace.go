@@ -13,16 +13,16 @@ import (
 
 func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
 	// Never take the HEAD of an enclosing repository outside the selected workspace.
-	if git, e := exec.LookPath("git.exe"); e == nil {
+	if git, e := exec.LookPath("git"); e == nil {
 		if _, e = os.Lstat(filepath.Join(root, ".git")); e == nil {
 			gitCommand := func(args ...string) *exec.Cmd {
-				c := exec.CommandContext(ctx, git, append([]string{"-c", "core.hooksPath=NUL", "-C", root}, args...)...)
+				c := exec.CommandContext(ctx, git, append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", root}, args...)...)
 				for _, kv := range CommandEnv() {
 					if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
 						c.Env = append(c.Env, kv)
 					}
 				}
-				c.Env = append(c.Env, "GIT_CONFIG_GLOBAL=NUL", "GIT_CONFIG_NOSYSTEM=1")
+				c.Env = append(c.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 				return c
 			}
 			if gitCommand("rev-parse", "--verify", "--quiet", "HEAD^{commit}").Run() == nil {

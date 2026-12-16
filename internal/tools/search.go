@@ -60,6 +60,11 @@ func (r *Runtime) searchFiles(ctx context.Context, base, query string) ([]string
 	}
 	if len(content) > 0 {
 		rg, rgErr := overlay.ExtractBinary("rg", "")
+		engine := "embedded-rg"
+		if errors.Is(rgErr, overlay.ErrUnavailable) {
+			rg, rgErr = exec.LookPath("rg")
+			engine = "system-rg"
+		}
 		if rgErr == nil {
 			var hits map[string][]string
 			hits, rgErr = rgSearch(ctx, rg, query, content)
@@ -69,7 +74,6 @@ func (r *Runtime) searchFiles(ctx context.Context, base, query string) ([]string
 				}
 			}
 		}
-		engine := "embedded-rg"
 		if rgErr != nil {
 			engine = "go"
 			for _, path := range content {

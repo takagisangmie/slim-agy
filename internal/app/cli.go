@@ -9,6 +9,7 @@ import (
 	"agy/internal/skills"
 	"agy/internal/telemetry"
 	"agy/internal/tools"
+	"agy/internal/version"
 	"bufio"
 	"context"
 	"encoding/json"
@@ -144,7 +145,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return nil
 	}
 	if o.Version {
-		fmt.Fprintln(out, "slim-agy 1.5.31-slim.1")
+		fmt.Fprintln(out, "slim-agy "+version.Version)
 		return nil
 	}
 	root, err := os.Getwd()
@@ -538,7 +539,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		cmd, arg, _ := strings.Cut(line, " ")
 		switch cmd {
 		case "/changelog":
-			fmt.Fprintln(out, "1.5.31+ v2: OpenAI Chat Completions, API key profiles, Agent Skills, live steps, structured questions and swarm forks/model switching.")
+			fmt.Fprintln(out, version.Version+" Windows, Linux and macOS. 1.5.31+ v2: OpenAI Chat Completions, API key profiles, Agent Skills, live steps, structured questions and swarm forks/model switching.")
 		case "/agents":
 			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
 				return err

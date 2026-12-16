@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -107,7 +108,7 @@ func read(f *os.File, name string) (Entry, []byte, error) {
 	return Entry{}, nil, ErrUnavailable
 }
 func payload(name string) (Entry, []byte, error) {
-	if os.Getenv("AGY_DISABLE_EMBEDDED_"+strings.ToUpper(name)) == "1" {
+	if runtime.GOOS != "windows" || os.Getenv("AGY_DISABLE_EMBEDDED_"+strings.ToUpper(name)) == "1" {
 		return Entry{}, nil, ErrUnavailable
 	}
 	path, e := os.Executable()
