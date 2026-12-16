@@ -1,0 +1,670 @@
+package app
+
+import (
+	"agy/internal/acp"
+	"agy/internal/cascade"
+	"agy/internal/harness"
+	"agy/internal/provider"
+	"agy/internal/security"
+	"agy/internal/skills"
+	"agy/internal/telemetry"
+	"agy/internal/tools"
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+type Options struct {
+	APIKey, BaseURL, Provider                                                   string
+	Global                                                                      bool
+	Print, Sandbox, Skip, Continue, Help, Version                               bool
+	Input, Output, Schema, Mode, Effort, Model, Conversation, Settings, LogFile string
+	Timeout                                                                     time.Duration
+	Dirs                                                                        []string
+}
+
+func getJSON(s string) (string, error) {
+	if json.Valid([]byte(s)) {
+		return s, nil
+	}
+	b, e := os.ReadFile(s)
+	if e != nil {
+		return "", errors.New("expected JSON or readable file")
+	}
+	if !json.Valid(b) {
+		return "", errors.New("invalid JSON file")
+	}
+	return string(b), nil
+}
+func parse(args []string, out io.Writer) (Options, []string, error) {
+	var o Options
+	fs := flag.NewFlagSet("slim-agy", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	for _, k := range []string{"p", "print", "prompt"} {
+		fs.BoolVar(&o.Print, k, false, "print one result for a prompt or stdin")
+	}
+	fs.BoolVar(&o.Help, "help", false, "show help")
+	fs.BoolVar(&o.Version, "version", false, "show version")
+	fs.StringVar(&o.Input, "input-format", "text", "text or stream-json")
+	fs.StringVar(&o.Output, "output-format", "text", "text, json or stream-json")
+	fs.StringVar(&o.Schema, "json-schema", "", "JSON schema or path")
+	fs.DurationVar(&o.Timeout, "print-timeout", 0, "print deadline, 0s disables")
+	fs.StringVar(&o.Mode, "mode", "accept-edits", "accept-edits, auto or plan")
+	fs.BoolVar(&o.Sandbox, "sandbox", false, "require sandbox or explicit review")
+	fs.BoolVar(&o.Skip, "dangerously-skip-permissions", false, "skip ordinary permission prompts")
+	fs.StringVar(&o.Effort, "effort", "", "none, low, medium, high, xhigh or max")
+	fs.StringVar(&o.Model, "model", "", "model ID")
+	fs.StringVar(&o.APIKey, "api-key", "", "API credential")
+	fs.StringVar(&o.BaseURL, "base-url", "", "API base URL")
+	fs.StringVar(&o.Provider, "provider", "", "anthropic or openai")
+	fs.BoolVar(&o.Global, "global", false, "use user auth file")
+	fs.Func("add-dir", "allow an additional directory", func(s string) error { o.Dirs = append(o.Dirs, s); return nil })
+	for _, k := range []string{"continue", "c"} {
+		fs.BoolVar(&o.Continue, k, false, "continue latest conversation")
+	}
+	for _, k := range []string{"conversation", "resume", "r"} {
+		fs.StringVar(&o.Conversation, k, "", "resume a conversation ID")
+	}
+	fs.StringVar(&o.Settings, "settings", "", "JSON settings or path")
+	fs.StringVar(&o.LogFile, "log-file", "", "write redacted diagnostics")
+	fs.Usage = func() {
+		fs.SetOutput(out)
+		fmt.Fprintln(out, "slim-agy [options] [prompt]\nCommands  auth login|status|logout, skills, acp, conversations list|compact, mcp add|list|remove, agents, models, usage, help")
+		fs.PrintDefaults()
+	}
+	var flags, rest []string
+	for i := 0; i < len(args); i++ {
+		s := args[i]
+		if s == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(s, "-") || s == "-" {
+			rest = append(rest, s)
+			continue
+		}
+		key, value, eq := strings.Cut(strings.TrimLeft(s, "-"), "=")
+		if (key == "dry-run" || key == "undo") && len(rest) > 0 && rest[0] == "conversations" {
+			rest = append(rest, s)
+			continue
+		}
+		if eq && slices.Contains([]string{"prompt", "p", "print"}, key) {
+			flags = append(flags, "-p")
+			rest = append(rest, value)
+			continue
+		}
+		flags = append(flags, s)
+		if f := fs.Lookup(key); f != nil && !eq {
+			if _, b := f.Value.(interface{ IsBoolFlag() bool }); !b && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		}
+	}
+	if e := fs.Parse(flags); e != nil {
+		security.RegisterSecret(o.APIKey)
+		return o, nil, e
+	}
+	if o.Help || !o.Print && len(rest) > 0 && rest[0] == "help" {
+		o.Help = true
+		fs.Usage()
+		return o, nil, nil
+	}
+	if !slices.Contains([]string{"text", "stream-json"}, o.Input) || !slices.Contains([]string{"text", "json", "stream-json"}, o.Output) || o.Input == "stream-json" && o.Output != "stream-json" {
+		return o, nil, errors.New("invalid input/output combination. stream-json input requires stream-json output")
+	}
+	if !slices.Contains([]string{"accept-edits", "auto", "plan"}, o.Mode) || !slices.Contains([]string{"", "none", "low", "medium", "high", "xhigh", "max"}, o.Effort) || o.Timeout < 0 {
+		return o, nil, errors.New("invalid mode, effort or timeout")
+	}
+	return o, rest, nil
+}
+func Main(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
+	if e := run(ctx, args, in, out); e != nil {
+		fmt.Fprintln(stderr, security.Redact(e.Error()))
+		return 1
+	}
+	return 0
+}
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	o, rest, err := parse(args, out)
+	if err != nil {
+		return err
+	}
+	if o.Help {
+		return nil
+	}
+	if o.Version {
+		fmt.Fprintln(out, "slim-agy 1.5.31-slim.1")
+		return nil
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	state := filepath.Join(root, ".agy-clone")
+	if st, e := os.Lstat(state); e == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0) {
+		return errors.New("invalid state directory")
+	}
+	if !o.Print && len(rest) == 1 && rest[0] == "skills" {
+		return json.NewEncoder(out).Encode(skills.Discover(root))
+	}
+	authCommand := !o.Print && len(rest) > 0 && rest[0] == "auth"
+	if authCommand && len(rest) != 2 {
+		return errors.New("expected auth login, status or logout")
+	}
+	if authCommand && rest[1] == "logout" {
+		return logout(state, o.Global)
+	}
+	auth, err := resolveAuth(o, state)
+	if err != nil {
+		return err
+	}
+	if authCommand {
+		switch rest[1] {
+		case "login":
+			if auth.Key == "" {
+				o.APIKey, err = readKey(in, bufio.NewScanner(in), out)
+				if err != nil {
+					return err
+				}
+				auth, err = resolveAuth(o, state)
+				if err != nil {
+					return err
+				}
+			}
+			if err = auth.save(state, o.Global); err != nil {
+				return err
+			}
+		case "status":
+		default:
+			return errors.New("expected auth login, status or logout")
+		}
+		return auth.status(out)
+	}
+	o.Model = auth.Model
+	o.APIKey = ""
+	m := cascade.New(filepath.Join(state, "conversations"))
+	e := &Engine{Options: o, Auth: auth, Client: auth.client(), Roots: []string{root}, State: state, Manager: m}
+	for _, p := range o.Dirs {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return err
+		}
+		st, err := os.Stat(abs)
+		if err != nil || !st.IsDir() {
+			return errors.New("invalid --add-dir")
+		}
+		e.Roots = append(e.Roots, abs)
+	}
+	if o.Schema != "" {
+		e.Schema, err = getJSON(o.Schema)
+		if err != nil {
+			return err
+		}
+	}
+	if o.Settings != "" {
+		raw, err := getJSON(o.Settings)
+		if err != nil {
+			return err
+		}
+		if err = decodeSettings([]byte(raw), &e.Config); err != nil {
+			return err
+		}
+	}
+	mcpFile := filepath.Join(state, "mcp.json")
+	if e.Config.Remote == nil {
+		e.Config.Remote = map[string]string{}
+	}
+	if b, err := os.ReadFile(mcpFile); err == nil {
+		if err = json.Unmarshal(b, &e.Config.Remote); err != nil {
+			return err
+		}
+		if e.Config.Remote == nil {
+			return errors.New("invalid MCP configuration")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err = e.setup(); err != nil {
+		return err
+	}
+	if o.LogFile != "" {
+		f, err := os.OpenFile(o.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		e.Log = func(s string) { fmt.Fprintln(f, security.Redact(s)) }
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tc, err := telemetry.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	if !o.Print && len(rest) > 0 {
+		switch rest[0] {
+		case "acp":
+			srv := acp.Server{Manager: m, Run: e.Run}
+			return srv.Serve(ctx, in, out)
+		case "conversations":
+			if len(rest) == 1 || rest[1] == "list" {
+				ids, err := m.Store.List()
+				if err != nil {
+					return err
+				}
+				for _, id := range ids {
+					fmt.Fprintln(out, id)
+				}
+				return nil
+			}
+			if rest[1] != "compact" {
+				return errors.New("expected list or compact")
+			}
+			id := o.Conversation
+			for _, s := range rest[2:] {
+				if !strings.HasPrefix(s, "-") {
+					id = s
+				}
+			}
+			if id == "" {
+				ids, err := m.Store.List()
+				if err != nil {
+					return err
+				}
+				if len(ids) > 0 {
+					id = ids[0]
+				}
+			}
+			msg, err := m.Store.Compact(id, slices.Contains(rest, "--dry-run"), slices.Contains(rest, "--undo"))
+			if err == nil {
+				fmt.Fprintln(out, msg)
+			}
+			return err
+		case "mcp":
+			if len(rest) == 1 || rest[1] == "list" {
+				for k, v := range e.Config.Remote {
+					fmt.Fprintln(out, k, security.Redact(v))
+				}
+				return nil
+			}
+			if rest[1] == "add" && len(rest) == 4 {
+				u, err := url.Parse(rest[3])
+				if err != nil || u.Host == "" || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
+					return errors.New("expected HTTP(S) endpoint without credentials")
+				}
+				e.Config.Remote[rest[2]] = rest[3]
+			} else if rest[1] == "remove" && len(rest) == 3 {
+				delete(e.Config.Remote, rest[2])
+			} else {
+				return errors.New("expected mcp add NAME URL or remove NAME")
+			}
+			b, _ := json.Marshal(e.Config.Remote)
+			return cascade.Atomic(mcpFile, b)
+		case "models":
+			fmt.Fprintln(out, security.MaskSecrets(e.Model))
+			if e.Config.PlannerModel != "" && e.Config.PlannerModel != e.Model {
+				fmt.Fprintln(out, security.MaskSecrets(e.Config.PlannerModel))
+			}
+			return nil
+		case "agents", "usage":
+			ids, err := m.Store.List()
+			if err != nil {
+				return err
+			}
+			if rest[0] == "agents" {
+				fmt.Fprintln(out, "general")
+				for _, id := range ids {
+					e.records(id, "agent", out)
+				}
+				return nil
+			}
+			return e.usage(ids, out)
+		}
+	}
+	if tc.Enabled {
+		if err = tc.Emit(ctx, "session_start"); err != nil {
+			return err
+		}
+	}
+	id := o.Conversation
+	if o.Continue {
+		ids, err := m.Store.List()
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return errors.New("no saved conversation")
+		}
+		id = ids[0]
+	}
+	if id == "" {
+		id = cascade.ID()
+	} else {
+		steps, err := m.Store.Load(id)
+		if err != nil {
+			return err
+		}
+		if len(steps) == 0 {
+			return errors.New("unknown conversation")
+		}
+	}
+	defer m.CancelTree(id)
+	if o.Print || len(rest) > 0 || o.Input == "stream-json" {
+		enc := json.NewEncoder(out)
+		one := func(prompt string) error {
+			if strings.TrimSpace(prompt) == "" {
+				return errors.New("missing prompt")
+			}
+			turn := ctx
+			if o.Timeout > 0 {
+				var stop context.CancelFunc
+				turn, stop = context.WithTimeout(ctx, o.Timeout)
+				defer stop()
+			}
+			var emit func(string, string)
+			if o.Output == "text" {
+				emit = textSteps(out)
+			}
+			if o.Output == "stream-json" {
+				emit = func(kind, s string) {
+					event := object{"type": kind, "content": security.MaskSecrets(s), "session_id": id}
+					if kind == "steps" {
+						event["steps"] = json.RawMessage(s)
+					}
+					_ = enc.Encode(event)
+				}
+			}
+			answer, err := e.Run(turn, id, prompt, emit)
+			if err != nil {
+				return err
+			}
+			if o.Output == "text" {
+				_, err = fmt.Fprintln(out, answer)
+				return err
+			}
+			result := object{"type": "result", "result": answer, "session_id": id}
+			if e.Schema != "" {
+				result["structured_output"] = json.RawMessage(answer)
+			}
+			return enc.Encode(result)
+		}
+		if o.Input == "stream-json" {
+			sc := bufio.NewScanner(in)
+			sc.Buffer(nil, 16<<20)
+			for sc.Scan() {
+				if strings.TrimSpace(sc.Text()) == "" {
+					continue
+				}
+				prompt, err := inputText(sc.Bytes())
+				if err == nil {
+					err = one(prompt)
+				}
+				if err != nil {
+					if e := enc.Encode(object{"type": "error", "error": security.Redact(err.Error()), "session_id": id}); e != nil {
+						return e
+					}
+				}
+			}
+			return sc.Err()
+		}
+		prompt := strings.Join(rest, " ")
+		if prompt == "" {
+			b, err := io.ReadAll(in)
+			if err != nil {
+				return err
+			}
+			prompt = string(b)
+		}
+		return one(prompt)
+	}
+	return e.repl(ctx, id, in, out)
+}
+func textSteps(out io.Writer) func(string, string) {
+	return func(kind, s string) {
+		if kind != "steps" {
+			return
+		}
+		var steps []tools.Step
+		if json.Unmarshal([]byte(s), &steps) == nil {
+			for i, step := range steps {
+				fmt.Fprintf(out, "%d. [%s] %s\n", i+1, step.Status, step.Title)
+			}
+		}
+	}
+}
+func inputText(b []byte) (string, error) {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		return s, nil
+	}
+	var input struct {
+		Prompt  string
+		Content json.RawMessage
+		Message struct{ Content json.RawMessage }
+	}
+	if err := json.Unmarshal(b, &input); err != nil {
+		return "", err
+	}
+	if input.Prompt != "" {
+		return input.Prompt, nil
+	}
+	raw := input.Content
+	if len(raw) == 0 {
+		raw = input.Message.Content
+	}
+	if json.Unmarshal(raw, &s) == nil {
+		return s, nil
+	}
+	var blocks []provider.Block
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return "", err
+	}
+	return provider.Response{Content: blocks}.Text(), nil
+}
+func (e *Engine) records(id, role string, out io.Writer) {
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		fmt.Fprintln(out, security.Redact(err.Error()))
+		return
+	}
+	for _, s := range steps {
+		if s.Role == role {
+			fmt.Fprintln(out, security.Redact(string(s.Content)))
+		}
+	}
+}
+func (e *Engine) usage(ids []string, out io.Writer) error {
+	var sum provider.Usage
+	seen := map[string]bool{}
+	for len(ids) > 0 {
+		id := ids[0]
+		ids = ids[1:]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		steps, err := e.Manager.Store.Load(id)
+		if err != nil {
+			return err
+		}
+		for _, st := range steps {
+			if st.Role == "agent" {
+				var link struct{ ID string }
+				if json.Unmarshal(st.Content, &link) == nil && cascade.ValidID(link.ID) {
+					ids = append(ids, link.ID)
+				}
+			}
+			if st.Role == "usage" {
+				var u provider.Usage
+				if err = json.Unmarshal(st.Content, &u); err != nil {
+					return err
+				}
+				sum.Input += u.Input
+				sum.Output += u.Output
+			}
+		}
+	}
+	return json.NewEncoder(out).Encode(sum)
+}
+func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Writer) error {
+	sc := bufio.NewScanner(in)
+	sc.Buffer(nil, 16<<20)
+	e.Ask = func(msg string) (string, error) {
+		fmt.Fprint(out, msg)
+		if !sc.Scan() {
+			return "", io.EOF
+		}
+		return strings.TrimSpace(sc.Text()), nil
+	}
+	for {
+		line, err := e.Ask("agy> ")
+		if err == io.EOF {
+			return sc.Err()
+		}
+		if err != nil {
+			return err
+		}
+		cmd, arg, _ := strings.Cut(line, " ")
+		switch cmd {
+		case "/changelog":
+			fmt.Fprintln(out, "1.5.31+ v2: OpenAI Chat Completions, API key profiles, Agent Skills, live steps, structured questions and swarm forks/model switching.")
+		case "/agents":
+			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
+				return err
+			}
+		case "/swarm":
+			if err = e.swarmCommand(ctx, id, arg, out); err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+			}
+		case "/skills":
+			if err = json.NewEncoder(out).Encode(skills.Discover(e.Roots[0])); err != nil {
+				return err
+			}
+		case "/config":
+			current := e.Auth
+			current.Model = e.Model
+			if err = current.status(out); err != nil {
+				return err
+			}
+		case "/login":
+			opts, extra, err := parse(strings.Fields(arg), io.Discard)
+			if err != nil || len(extra) > 0 {
+				fmt.Fprintln(out, "expected /login [--provider NAME] [--api-key KEY] [--base-url URL] [--model MODEL] [--global]")
+				continue
+			}
+			if opts.APIKey == "" {
+				opts.APIKey, err = readKey(in, sc, out)
+				if err != nil {
+					return err
+				}
+
+			}
+			auth, err := resolveAuth(opts, e.State)
+			if err == nil {
+				err = auth.save(e.State, opts.Global)
+			}
+			if err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+				continue
+			}
+			e.Auth, e.Client, e.Model = auth, auth.client(), auth.Model
+			if err = auth.status(out); err != nil {
+				return err
+			}
+		case "/exit":
+			return nil
+		case "/plan":
+			if e.Mode == "plan" {
+				e.Mode = "accept-edits"
+			} else {
+				e.Mode = "plan"
+			}
+			fmt.Fprintln(out, e.Mode)
+		case "/diff":
+			e.records(id, "file_change", out)
+		case "/artifact":
+			e.records(id, "artifact", out)
+		case "/context":
+			h, err := e.history(id)
+			if err != nil {
+				return err
+			}
+			b, _ := json.Marshal(h)
+			fmt.Fprintf(out, "%s messages=%d bytes=%d\n", id, len(h), len(b))
+		case "/usage":
+			if err = e.usage([]string{id}, out); err != nil {
+				return err
+			}
+		case "/model":
+			if arg != "" {
+				e.Model = arg
+			}
+			fmt.Fprintln(out, security.MaskSecrets(e.Model))
+		case "/effort":
+			if slices.Contains([]string{"none", "low", "medium", "high", "xhigh", "max"}, arg) {
+				e.Effort = arg
+			}
+			fmt.Fprintln(out, e.Effort)
+		case "/compact":
+			if err = e.compact(ctx, id); err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+			}
+		case "":
+		default:
+			answer, err := e.Run(ctx, id, line, textSteps(out))
+			if err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+			} else {
+				fmt.Fprintln(out, answer)
+			}
+		}
+	}
+}
+
+func (e *Engine) swarmCommand(ctx context.Context, id, arg string, out io.Writer) error {
+	arg = strings.TrimSpace(arg)
+	if !strings.HasPrefix(arg, "{") {
+		action, rest, _ := strings.Cut(arg, " ")
+		a := tools.Args{Action: first(action, "status")}
+		switch action {
+		case "model":
+			a.Name, a.Model, _ = strings.Cut(rest, " ")
+		case "kill":
+			a.Name = rest
+		case "title":
+			a.Title = rest
+		case "add":
+			a.Name, a.Brief, _ = strings.Cut(rest, " ")
+		}
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		arg = string(raw)
+	}
+	r := e.runtime(id)
+	e.bindAgents(r)
+	plan := harness.PlanExecute{Planning: e.Mode == "plan"}
+	r.Authorize = func(name string, a tools.Args) error {
+		if plan.Planning && (a.Action == "status" || a.Action == "models") {
+			return nil
+		}
+		return e.authorize(&plan, name, a)
+	}
+	v, err := r.Execute(ctx, "swarm", json.RawMessage(arg))
+	if err == nil {
+		fmt.Fprintln(out, security.Redact(v.Text))
+	}
+	return err
+}

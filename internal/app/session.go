@@ -1,0 +1,427 @@
+package app
+
+import (
+	"agy/internal/cascade"
+	"agy/internal/harness"
+	"agy/internal/hooks"
+	"agy/internal/provider"
+	"agy/internal/security"
+	"agy/internal/skills"
+	"agy/internal/tools"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+type Settings struct {
+	Python                                                                                          string
+	PlannerModel, PlannerEffort, SystemPrompt, Goal                                                 string
+	MaxGeneratorInvocations, MaxNestingDepth, LiveWorkerCap, Window, MaxTokenLimit, MaxOutputTokens int
+	Hooks                                                                                           map[string][]hooks.Handler
+	Permissions                                                                                     struct{ Allow, Ask, Deny, CommandDeny, CommandAllow []string }
+	Remote                                                                                          map[string]string
+	Network                                                                                         []security.Rule
+}
+
+func decodeSettings(b []byte, cfg *Settings) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	normalized := map[string]json.RawMessage{}
+	for k, v := range fields {
+		key := strings.ReplaceAll(k, "_", "")
+		if strings.EqualFold(key, "permissions") {
+			var grants map[string]json.RawMessage
+			if err := json.Unmarshal(v, &grants); err != nil {
+				return err
+			}
+			fixed := map[string]json.RawMessage{}
+			for action, rules := range grants {
+				fixed[strings.ReplaceAll(action, "_", "")] = rules
+			}
+			v, _ = json.Marshal(fixed)
+		}
+		normalized[key] = v
+	}
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, cfg)
+}
+
+type Engine struct {
+	Options
+	Auth     credentials
+	Config   Settings
+	Manager  *cascade.CascadeManager
+	Client   provider.Client
+	Roots    []string
+	State    string
+	Grants   security.PermissionGrantStore
+	Ask      func(string) (string, error)
+	Log      func(string)
+	mu       sync.Mutex
+	sessions map[string]*tools.Runtime
+}
+
+func (e *Engine) setup() error {
+	e.sessions = map[string]*tools.Runtime{}
+	p := e.Config.Permissions
+	for access, items := range [][]string{p.Deny, p.Ask, p.Allow} {
+		for _, raw := range items {
+			g, err := security.ParseGrant(security.Access(access), raw)
+			if err != nil {
+				return err
+			}
+			e.Grants.AddGrants(g)
+		}
+	}
+	e.Grants.CommandDeny = p.CommandDeny
+	e.Grants.CommandAllow = p.CommandAllow
+	for _, name := range []string{"read_file", "list_directory", "search_files", "write_file", "edit_file", "memory_write", "memory_delete"} {
+		e.Grants.DefaultGrants = append(e.Grants.DefaultGrants, security.Grant{Action: name, Target: "*", Access: security.Allow})
+	}
+	return nil
+}
+func (e *Engine) authorize(plan *harness.PlanExecute, name string, a tools.Args) error {
+	if plan.Planning && !tools.PlanSafe(name) {
+		return errors.New("plan mode is read-only")
+	}
+	res := security.Resource{Action: name, Target: a.Path}
+	manual := false
+	switch name {
+	case "run_command", "run_workflow":
+		res.Action = "command"
+		res.Shell = tools.ShellPath()
+		res.Target = a.CommandLine
+		if name == "run_workflow" {
+			res.Target = "python " + a.ScriptPath + " " + a.Script
+			if len(a.Args) > 0 {
+				raw, _ := json.Marshal(a.Args)
+				res.Target += " " + string(raw)
+			}
+		}
+		if e.Sandbox || e.Mode == "auto" {
+			manual = true
+			if e.Grants.Decide(res) == security.Deny {
+				return errors.New("command denied")
+			}
+			res.Action = "unsandboxed"
+		}
+	case "invoke_subagent", "swarm":
+		if a.Workspace != "branch" {
+			return nil
+		}
+		if e.Sandbox || e.Mode == "auto" {
+			return errors.New("branch creation requires repository metadata access")
+		}
+		res.Action = "write_file"
+		res.Target = ".git/worktrees"
+	case "computer_sandbox_read":
+		res.Action = "read_file"
+	case "read_file", "write_file", "edit_file", "list_directory", "search_files", "memory_write", "memory_delete":
+	case "call_mcp_tool", "desktop", "generate_image", "webview_browser", "read_resource", "list_resources", "search_web", "search_marketplace":
+		res.Target = e.Config.Remote[name]
+		if a.Server != "" {
+			res.Target = e.Config.Remote[a.Server]
+		}
+		if a.URL != "" && security.InternalURL(a.URL) {
+			return errors.New("internal URL denied")
+		}
+	case "manage_task":
+		if a.Action != "send_input" {
+			return nil
+		}
+		res.Target = a.Input
+	default:
+		return nil
+	}
+	decision := e.Grants.Decide(res)
+	if decision == security.Deny {
+		return errors.New("policy denied " + name)
+	}
+	if !manual && (decision == security.Allow || e.Skip) {
+		return nil
+	}
+	msg := fmt.Sprintf("Allow %s %s?", res.Action, security.Redact(res.Target))
+	if manual {
+		reason := "OS sandbox unavailable."
+		if security.PSECAvailable() {
+			reason = "PSEC exports detected but no isolated launch environment is active."
+		}
+		msg = reason + " Review unsandboxed execution. " + msg
+	}
+	if e.Ask == nil {
+		return errors.New("approval required. " + msg)
+	}
+	answer, err := e.Ask(msg + " [y/N] ")
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+		return nil
+	}
+	return errors.New("approval declined")
+}
+func (e *Engine) runtime(id string) *tools.Runtime {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r := e.sessions[id]
+	if r == nil {
+		r = tools.New(e.Manager, id, e.State, e.Roots)
+		r.Team.LiveCap = e.Config.LiveWorkerCap
+		e.sessions[id] = r
+	}
+	return r
+}
+func (e *Engine) Run(ctx context.Context, id, prompt string, emit func(string, string)) (string, error) {
+	return e.turn(ctx, e.runtime(id), "", prompt, emit)
+}
+func (e *Engine) history(id string) ([]provider.Message, error) {
+	return e.restore(id, nil)
+}
+func (e *Engine) restore(id string, r *tools.Runtime) ([]provider.Message, error) {
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	var messages []provider.Message
+	for _, step := range steps {
+		switch step.Role {
+		case "steps":
+			if r != nil {
+				if err = json.Unmarshal(step.Content, &r.Steps); err != nil {
+					return nil, err
+				}
+			}
+		case "checkpoint":
+			var c harness.CortexStepCheckpoint
+			if err = json.Unmarshal(step.Content, &c); err != nil {
+				return nil, err
+			}
+			messages = []provider.Message{provider.User("Conversation summary\n" + c.Summary)}
+		case "timer", "user":
+			var s string
+			if err = json.Unmarshal(step.Content, &s); err != nil {
+				return nil, err
+			}
+			messages = append(messages, provider.User(s))
+		case "assistant", "tool":
+			var b []provider.Block
+			if err = json.Unmarshal(step.Content, &b); err != nil {
+				return nil, err
+			}
+			role := step.Role
+			if role == "tool" {
+				role = "user"
+			}
+			messages = append(messages, provider.Message{Role: role, Content: b})
+		}
+	}
+	return messages, nil
+}
+func (e *Engine) compact(ctx context.Context, id string) error {
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		return err
+	}
+	for i := len(steps) - 1; i > 0; i-- {
+		if steps[i].Role == "checkpoint" {
+			steps = steps[i:]
+			break
+		}
+	}
+	c, err := harness.Checkpoint(steps, func(prompt string) (string, error) {
+		v, err := e.Client.Generate(ctx, provider.Request{Model: e.Model, Messages: []provider.Message{provider.User(prompt)}}, nil)
+		if err == nil {
+			err = e.Manager.Store.Append(id, "usage", v.Usage)
+		}
+		return v.Text(), err
+	})
+	if err != nil {
+		return err
+	}
+	return e.Manager.Store.Append(id, "checkpoint", c)
+}
+func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt string, emit func(string, string)) (answer string, err error) {
+	id := r.ID
+	ctx, release, err := e.Manager.AcquireExecution(parent, id, parentID)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	cfg := e.Config
+	execModel := harness.Model{ID: e.Model, Effort: e.Effort}
+	planner := execModel
+	if cfg.PlannerModel != "" {
+		planner.ID = cfg.PlannerModel
+	}
+	if cfg.PlannerEffort != "" {
+		planner.Effort = cfg.PlannerEffort
+	}
+	plan := harness.PlanExecute{Planner: planner, Executor: execModel, Planning: e.Mode == "plan" || planner != execModel}
+	r.Handoff = func(name, v string) error {
+		if err := plan.Transfer(name, v); err != nil {
+			return err
+		}
+		return r.Record("handoff", plan)
+	}
+	r.Ask = e.Ask
+	r.Emit = emit
+	r.Remote = cfg.Remote
+	if cfg.Network != nil || e.Sandbox {
+		r.Proxy = &security.Proxy{Rules: cfg.Network}
+	}
+	r.Python = cfg.Python
+	if e.Mode == "auto" {
+		r.Gate = security.NewSafetyGateHook(security.Auto)
+	} else {
+		r.Gate = nil
+	}
+	r.Authorize = func(name string, a tools.Args) error { return e.authorize(&plan, name, a) }
+	e.bindAgents(r)
+	r.Skills = skills.Discover(r.Roots[0])
+	reg := r.Registry()
+	h := hooks.Hooks{Events: cfg.Hooks}
+	h.Prompt = func(c context.Context, p, input string) (string, error) {
+		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, System: p, Messages: []provider.Message{provider.User(input)}}, nil)
+		if err == nil {
+			err = e.Manager.Store.Append(id, "usage", v.Usage)
+		}
+		return v.Text(), err
+	}
+	h.Command = func(c context.Context, line, input string) (string, error) {
+		if r.Permissions != nil && !r.Permissions.EnableWriteTools {
+			return "", errors.New("command hooks unavailable for restricted agent")
+		}
+		raw, _ := json.Marshal(map[string]any{"CommandLine": line, "Input": input + "\n", "Sync": true})
+		v, err := r.Execute(c, "run_command", raw)
+		_, body, _ := strings.Cut(v.Text, "\n")
+		return body, err
+	}
+	history, err := e.restore(id, r)
+	if err != nil {
+		return "", err
+	}
+	if len(history) == 0 {
+		if err = h.Run(ctx, "SessionStart", id); err != nil {
+			return "", err
+		}
+	}
+	if err = h.Run(ctx, "UserPromptSubmit", prompt); err != nil {
+		return "", err
+	}
+	defer func() {
+		if stop := h.Run(ctx, "Stop", answer); err == nil && stop != nil {
+			err = stop
+		}
+	}()
+	w := cfg.Window
+	if w == 0 {
+		w = 128000
+	}
+	limit := harness.MaxTokenLimit(w, cfg.MaxOutputTokens, cfg.MaxTokenLimit)
+	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && len(b)/4 >= limit {
+		if err = e.compact(ctx, id); err != nil {
+			return "", err
+		}
+		history, err = e.history(id)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err = r.Record("user", prompt); err != nil {
+		return "", err
+	}
+	history = append(history, provider.User(prompt))
+	overrides := cfg.SystemPrompt
+	if r.Permissions != nil {
+		overrides += "\n" + r.Permissions.SystemPrompt
+	}
+	rules := harness.LoadRules(filepath.Join(e.State, "global"), r.Roots[0], 16384)
+	machine := harness.Machine{Tools: reg, Save: r.Record, Hooks: h, Goal: harness.NewGoalStopHook(cfg.Goal), Limit: harness.NewMaxGeneratorInvocationsHook()}
+	if cfg.MaxGeneratorInvocations > 0 {
+		machine.Limit = harness.NewMaxGeneratorInvocationsHook(cfg.MaxGeneratorInvocations)
+	}
+	machine.Emit = func(event harness.Event) {
+		if e.Log != nil {
+			e.Log(string(event.Status) + " " + event.Name + " " + event.Text)
+		}
+		if emit != nil && event.Name != "" {
+			if event.Status == harness.RUNNING {
+				emit("tool", event.Name)
+			} else if event.Status == harness.ERROR || event.Status == harness.DONE {
+				emit("tool_result", event.Name+" "+event.Text)
+			}
+		}
+	}
+	machine.Generate = func(c context.Context, msgs []provider.Message) (provider.Response, error) {
+		model := plan.Current()
+		if parentID != "" {
+			model.ID = r.Team.ModelFor(id, model.ID)
+		}
+		sys, err := harness.Render("system", harness.Mixins{Skills: r.Skills, Root: r.Roots[0], Overrides: overrides, Rules: rules, NonInteractive: e.Ask == nil, Planning: plan.Planning, Dual: plan.Dual(), Handoff: plan.Handoff, Effort: model.Effort, Schema: e.Schema, Auto: r.Gate != nil})
+		if err != nil {
+			return provider.Response{}, err
+		}
+		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: reg.Schemas(plan.Planning, cfg.Remote)}
+		if model.Effort != "" && model.Effort != "none" {
+			req.OutputConfig = map[string]string{"effort": model.Effort}
+		}
+		var delta func(string)
+		if emit != nil {
+			var flush func()
+			delta, flush = security.StreamMask(func(s string) { emit("text", s) })
+			defer flush()
+		}
+		res, err := e.Client.Generate(c, req, delta)
+		if err == nil {
+			err = r.Record("usage", res.Usage)
+		}
+		return res, err
+	}
+	answer, err = machine.Advance(ctx, history)
+	answer = security.MaskSecrets(answer)
+	if err == nil && e.Schema != "" && parentID == "" {
+		err = Validate(e.Schema, answer)
+	}
+	return answer, err
+}
+func DefaultClient() provider.Client {
+	c, _ := resolveAuth(Options{}, ".agy-clone")
+	return c.client()
+}
+
+func (e *Engine) bindAgents(r *tools.Runtime) {
+	id := r.ID
+	opts, cfg, client := e.Options, e.Config, e.Client
+	r.Model = opts.Model
+	r.MaxDepth = cfg.MaxNestingDepth
+	r.Delegate = func(c context.Context, childID, dir, task string, d tools.Definition) (string, error) {
+		child := tools.New(e.Manager, childID, r.State, []string{dir})
+		child.Team = r.Team
+		child.Depth = r.Depth + 1
+		child.Permissions = &d
+		if dir != r.Roots[0] {
+			child.WorkspaceMode = "branch"
+		} else {
+			child.WorkspaceMode = "share"
+		}
+		if err := r.Record("agent", map[string]string{"id": childID, "role": d.Name, "workspace": dir}); err != nil {
+			return "", err
+		}
+		worker := &Engine{Options: opts, Config: cfg, Manager: e.Manager, Client: client, Roots: child.Roots, State: r.State, Log: e.Log}
+		worker.Model = r.Team.ModelFor(childID, opts.Model)
+		worker.Config.PlannerModel = ""
+		if err := worker.setup(); err != nil {
+			return "", err
+		}
+		return worker.turn(c, child, id, task, nil)
+	}
+}

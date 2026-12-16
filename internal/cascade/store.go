@@ -1,0 +1,300 @@
+package cascade
+
+import (
+	"agy/internal/security"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"sync"
+	"time"
+)
+
+type Step struct {
+	Index   int             `json:"index"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	Time    time.Time       `json:"time"`
+}
+type Store struct {
+	Root string
+	mu   sync.Mutex
+}
+
+var idPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+func ValidID(id string) bool { return idPattern.MatchString(id) && filepath.IsLocal(id) }
+func (s *Store) dir(id string) (string, error) {
+	if !ValidID(id) {
+		return "", errors.New("invalid conversation ID")
+	}
+	return filepath.Join(s.Root, id), nil
+}
+func Atomic(path string, b []byte) error {
+	d := filepath.Dir(path)
+	if e := os.MkdirAll(d, 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(d, ".stage-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(b); e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	return os.Rename(f.Name(), path)
+}
+func read(path string) ([]byte, error) {
+	b, e := os.ReadFile(path)
+	if os.IsNotExist(e) {
+		return nil, nil
+	}
+	return b, e
+}
+func load(d string) (steps []Step, err error) {
+	b, e := read(filepath.Join(d, "snapshot.json"))
+	if e != nil {
+		return nil, e
+	}
+	if len(b) > 0 {
+		if e = json.Unmarshal(b, &steps); e != nil {
+			return nil, e
+		}
+	}
+	b, e = read(filepath.Join(d, "wal.jsonl"))
+	if e != nil {
+		return nil, e
+	}
+	for line := range bytes.SplitSeq(b[:bytes.LastIndexByte(b, '\n')+1], []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		var st Step
+		if e = json.Unmarshal(line, &st); e != nil {
+			return nil, e
+		}
+		if st.Index > len(steps) {
+			return nil, errors.New("WAL step gap")
+		}
+		if st.Index == len(steps) {
+			steps = append(steps, st)
+		}
+	}
+	return steps, nil
+}
+func (s *Store) Load(id string) ([]Step, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return nil, e
+	}
+	return load(d)
+}
+func visible(st Step) bool { return st.Role == "user" || st.Role == "assistant" }
+func appendRecord(path string, b []byte) (int64, error) {
+	raw, e := read(path)
+	if e != nil {
+		return 0, e
+	}
+	off := int64(bytes.LastIndexByte(raw, '\n') + 1)
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return 0, e
+	}
+	if int64(len(raw)) != off {
+		e = f.Truncate(off)
+	}
+	if e == nil {
+		_, e = f.WriteAt(b, off)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e == nil {
+		e = ce
+	}
+	if e != nil {
+		_ = os.Truncate(path, off)
+	}
+	return off, e
+}
+func (s *Store) Append(id, role string, content any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return e
+	}
+	if e = os.MkdirAll(d, 0700); e != nil {
+		return e
+	}
+	steps, e := load(d)
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(content)
+	if e != nil {
+		return e
+	}
+	raw, e = security.MaskJSON(raw)
+	if e != nil {
+		return e
+	}
+	st := Step{len(steps), role, raw, time.Now().UTC()}
+	b, e := json.Marshal(st)
+	if e != nil {
+		return e
+	}
+	b = append(b, '\n')
+	names := []string{"transcript_full.jsonl"}
+	if visible(st) {
+		names = append(names, "transcript.jsonl")
+	}
+	names = append(names, "wal.jsonl")
+	offsets := map[string]int64{}
+	for _, n := range names {
+		p := filepath.Join(d, n)
+		off, e := appendRecord(p, b)
+		if e != nil {
+			for file, pos := range offsets {
+				_ = os.Truncate(file, pos)
+			}
+			return e
+		}
+		offsets[p] = off
+	}
+	return nil
+}
+func replace(d string, steps []Step) error {
+	var full, short bytes.Buffer
+	for i, st := range steps {
+		st.Index = i
+		steps[i] = st
+		if e := json.NewEncoder(&full).Encode(st); e != nil {
+			return e
+		}
+		if visible(st) {
+			if e := json.NewEncoder(&short).Encode(st); e != nil {
+				return e
+			}
+		}
+	}
+	b, e := json.Marshal(steps)
+	if e != nil {
+		return e
+	}
+	for _, f := range []struct {
+		name string
+		b    []byte
+	}{{"snapshot.json", b}, {"wal.jsonl", nil}, {"transcript_full.jsonl", full.Bytes()}, {"transcript.jsonl", short.Bytes()}} {
+		if e = Atomic(filepath.Join(d, f.name), f.b); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (s *Store) Replace(id string, steps []Step) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return e
+	}
+	return replace(d, steps)
+}
+func (s *Store) Compact(id string, dry, undo bool) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return "", e
+	}
+	steps, e := load(d)
+	if e != nil && !undo {
+		return "", e
+	}
+	backup := filepath.Join(d, "backup.json.gz")
+	if undo {
+		file, e := os.Open(backup)
+		if e != nil {
+			return "", e
+		}
+		defer file.Close()
+		gz, e := gzip.NewReader(file)
+		if e != nil {
+			return "", e
+		}
+		defer gz.Close()
+		raw, e := io.ReadAll(gz)
+		if e != nil {
+			return "", e
+		}
+		if e = json.Unmarshal(raw, &steps); e != nil {
+			return "", e
+		}
+	}
+	info := fmt.Sprintf("%s steps=%d dry-run=%t undo=%t", id, len(steps), dry, undo)
+	if dry {
+		return info, nil
+	}
+	if !undo {
+		if len(steps) == 0 {
+			return "", errors.New("empty conversation")
+		}
+		var archive bytes.Buffer
+		gz := gzip.NewWriter(&archive)
+		if e = json.NewEncoder(gz).Encode(steps); e != nil {
+			return "", e
+		}
+		if e = gz.Close(); e != nil {
+			return "", e
+		}
+		if e = Atomic(backup, archive.Bytes()); e != nil {
+			return "", e
+		}
+	}
+	return info, replace(d, steps)
+}
+func (s *Store) List() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	es, e := os.ReadDir(s.Root)
+	if os.IsNotExist(e) {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	var ids []string
+	dates := map[string]time.Time{}
+	for _, ent := range es {
+		if ent.IsDir() && ValidID(ent.Name()) {
+			st, e := load(filepath.Join(s.Root, ent.Name()))
+			if e != nil {
+				return nil, e
+			}
+			if len(st) > 0 {
+				ids = append(ids, ent.Name())
+				dates[ent.Name()] = st[len(st)-1].Time
+			}
+		}
+	}
+	sort.SliceStable(ids, func(i, j int) bool { return dates[ids[i]].After(dates[ids[j]]) })
+	return ids, nil
+}

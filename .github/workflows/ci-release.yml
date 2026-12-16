@@ -1,0 +1,32 @@
+name: CI & Standalone Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+      - name: Go vet
+        shell: pwsh
+        run: go vet ./...
+      - name: Run unit tests (no overlay assets required)
+        shell: pwsh
+        env:
+          AGY_E2E_LIVE: "0"
+        run: go test -count=1 ./internal/... ./tests -skip "^TestStandalone"
+      - name: Build base Windows binary
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: go build -buildvcs=false -trimpath -ldflags="-s -w" -o bin/slim-agy-base.exe ./cmd/agy-clone

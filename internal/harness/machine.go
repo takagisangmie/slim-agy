@@ -1,0 +1,251 @@
+package harness
+
+import (
+	"agy/internal/hooks"
+	"agy/internal/provider"
+	"agy/internal/security"
+	"agy/internal/tools"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+type CortexStepStatus string
+
+const (
+	GENERATING                 CortexStepStatus = "GENERATING"
+	QUEUED                     CortexStepStatus = "QUEUED"
+	PENDING                    CortexStepStatus = "PENDING"
+	RUNNING                    CortexStepStatus = "RUNNING"
+	WAITING                    CortexStepStatus = "WAITING"
+	DONE                       CortexStepStatus = "DONE"
+	ERROR                      CortexStepStatus = "ERROR"
+	INTERRUPTED                CortexStepStatus = "INTERRUPTED"
+	CANCELED                   CortexStepStatus = "CANCELED"
+	STOP_REASON_CLIENT_LOOPING                  = 19
+)
+
+type Event struct {
+	Status CortexStepStatus `json:"status"`
+	Name   string           `json:"name,omitempty"`
+	Text   string           `json:"text,omitempty"`
+}
+type completion struct {
+	index  int
+	result tools.Result
+	err    error
+}
+type Scheduler struct{ wake chan completion }
+type GeneratorHook struct{ Limit, Count int }
+
+func NewMaxGeneratorInvocationsHook(n ...int) *GeneratorHook {
+	v := -1
+	if len(n) > 0 {
+		v = n[0]
+	}
+	return &GeneratorHook{Limit: v}
+}
+func (h *GeneratorHook) Before() error {
+	if h.Limit > 0 && h.Count >= h.Limit {
+		return errors.New("maximum generator invocations reached")
+	}
+	h.Count++
+	return nil
+}
+
+type GoalStopHook func(string) bool
+
+func NewGoalStopHook(goal string) GoalStopHook {
+	return func(s string) bool { return goal != "" && strings.Contains(s, goal) }
+}
+
+type Machine struct {
+	Tools      tools.Registry
+	Generate   func(context.Context, []provider.Message) (provider.Response, error)
+	Save       func(string, any) error
+	Emit       func(Event)
+	Hooks      hooks.Hooks
+	Limit      *GeneratorHook
+	Goal       GoalStopHook
+	Status     CortexStepStatus
+	StopReason int
+	last       string
+	repeat     int
+	mu         sync.Mutex
+}
+
+func (m *Machine) event(s CortexStepStatus, n, t string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Status = s
+	if m.Emit != nil {
+		m.Emit(Event{s, n, t})
+	}
+}
+func (m *Machine) save(role string, v any) error {
+	if m.Save != nil {
+		return m.Save(role, v)
+	}
+	return nil
+}
+func (m *Machine) startConcurrentSiblings(ctx context.Context, calls []provider.Block, i int, s Scheduler) int {
+	first := i
+	for i < len(calls) {
+		call := calls[i]
+		t := m.Tools[call.Name]
+		parallel := tools.Concurrent(t)
+		if i > first && !parallel {
+			break
+		}
+		m.event(PENDING, call.Name, "")
+		go func(k int) {
+			m.event(RUNNING, call.Name, "")
+			var result tools.Result
+			e := m.Hooks.Run(ctx, "PreToolUse", call)
+			if e == nil {
+				if t == nil {
+					e = errors.New("unknown or disallowed tool")
+				} else {
+					result, e = t.Execute(ctx, call.Input)
+				}
+			}
+			if post := m.Hooks.Run(ctx, "PostToolUse", map[string]any{"name": call.Name, "result": result.Text, "failed": e != nil}); post != nil && e == nil {
+				e = post
+			}
+			s.wake <- completion{k, result, e}
+		}(i)
+		i++
+		if !parallel {
+			break
+		}
+	}
+	return i
+}
+func (m *Machine) advanceToolDispatch(ctx context.Context, calls []provider.Block) ([]provider.Block, string, bool, error) {
+	replies := make([]provider.Block, len(calls))
+	s := Scheduler{make(chan completion, len(calls))}
+	for _, c := range calls {
+		m.event(QUEUED, c.Name, "")
+	}
+	var final string
+	stop := false
+	for i := 0; i < len(calls); {
+		next := m.startConcurrentSiblings(ctx, calls, i, s)
+		m.event(WAITING, "", "")
+		for k := i; k < next; k++ {
+			c := <-s.wake
+			call := calls[c.index]
+			v := c.result.Text
+			status := DONE
+			if c.err != nil {
+				v += " " + c.err.Error()
+				status = ERROR
+			} else if c.result.Review || c.result.Finish {
+				stop = true
+				final = v
+			}
+			v = security.Redact(v)
+			replies[c.index] = provider.Block{Type: "tool_result", ToolUseID: call.ID, Content: v, IsError: c.err != nil}
+			m.event(status, call.Name, tools.Preview(v))
+		}
+		if ctx.Err() != nil {
+			return nil, "", false, ctx.Err()
+		}
+		if stop {
+			for _, call := range calls[next:] {
+				replies[next] = provider.Block{Type: "tool_result", ToolUseID: call.ID, Content: "skipped after stop", IsError: true}
+				next++
+			}
+			break
+		}
+		i = next
+	}
+	return replies, final, stop, nil
+}
+func (m *Machine) Advance(ctx context.Context, history []provider.Message) (final string, err error) {
+	if m.Limit == nil {
+		m.Limit = NewMaxGeneratorInvocationsHook()
+	}
+	defer func() {
+		status := DONE
+		if err != nil {
+			status = ERROR
+		}
+		if errors.Is(err, context.Canceled) {
+			status = CANCELED
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = INTERRUPTED
+		}
+		m.event(status, "", "")
+	}()
+	for {
+		if e := ctx.Err(); e != nil {
+			return "", e
+		}
+		if e := m.Limit.Before(); e != nil {
+			return "", e
+		}
+		m.event(GENERATING, "", "")
+		if e := m.Hooks.Run(ctx, "PreInvocation", m.Limit.Count); e != nil {
+			return "", e
+		}
+		res, e := m.Generate(ctx, history)
+		if e != nil {
+			return "", e
+		}
+		if e = m.Hooks.Run(ctx, "PostInvocation", res); e != nil {
+			return "", e
+		}
+		if e = m.save("assistant", res.Content); e != nil {
+			return "", e
+		}
+		history = append(history, provider.Message{Role: "assistant", Content: res.Content})
+		var calls []provider.Block
+		var fingerprint strings.Builder
+		for _, b := range res.Content {
+			if b.Type == "tool_use" {
+				calls = append(calls, b)
+				raw, _ := json.Marshal(b.Input)
+				fingerprint.WriteString(b.Name + string(raw))
+			}
+		}
+		if len(calls) == 0 {
+			return res.Text(), nil
+		}
+		if fingerprint.String() == m.last {
+			m.repeat++
+		} else {
+			m.last = fingerprint.String()
+			m.repeat = 1
+		}
+		if m.repeat >= 3 {
+			m.StopReason = STOP_REASON_CLIENT_LOOPING
+			skipped := make([]provider.Block, len(calls))
+			for i, c := range calls {
+				skipped[i] = provider.Block{Type: "tool_result", ToolUseID: c.ID, Content: "stopped repeated tool call", IsError: true}
+			}
+			if e = m.save("tool", skipped); e != nil {
+				return "", e
+			}
+			return "", fmt.Errorf("STOP_REASON_CLIENT_LOOPING (%d)", m.StopReason)
+		}
+		replies, answer, stop, e := m.advanceToolDispatch(ctx, calls)
+		if e != nil {
+			return "", e
+		}
+		if e = m.save("tool", replies); e != nil {
+			return "", e
+		}
+		history = append(history, provider.Message{Role: "user", Content: replies})
+		if stop {
+			return answer, nil
+		}
+		if m.Goal != nil && m.Goal(res.Text()) {
+			return res.Text(), nil
+		}
+	}
+}
