@@ -105,7 +105,12 @@ type Client struct {
 }
 type apiError struct{ status int }
 
-func (e apiError) Error() string { return fmt.Sprintf("messages API returned HTTP %d", e.status) }
+func (e apiError) Error() string {
+	if e.status == http.StatusUnauthorized || e.status == http.StatusForbidden {
+		return fmt.Sprintf("HTTP %d %s. Run /logout or 'slim-agy auth login' to sign in with another key", e.status, http.StatusText(e.status))
+	}
+	return fmt.Sprintf("messages API returned HTTP %d", e.status)
+}
 
 var invalid = errors.New("invalid or incomplete model output")
 

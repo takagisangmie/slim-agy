@@ -13,9 +13,17 @@ import (
 	"sync"
 )
 
+type Command struct {
+	Hidden      bool                                          `json:"-"`
+	Name        string                                        `json:"name"`
+	Description string                                        `json:"description"`
+	Run         func(context.Context, string) (string, error) `json:"-"`
+}
+
 type Server struct {
-	Manager *cascade.CascadeManager
-	Run     func(context.Context, string, string, func(string, string)) (string, error)
+	Commands []Command
+	Manager  *cascade.CascadeManager
+	Run      func(context.Context, string, string, func(string, string)) (string, error)
 }
 type request struct {
 	Version string          `json:"jsonrpc"`
@@ -41,6 +49,18 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			write(obj{"jsonrpc": "2.0", "id": id, "result": v})
 		}
 	}
+	available := []Command{}
+	for _, cmd := range s.Commands {
+		if !cmd.Hidden {
+			available = append(available, cmd)
+		}
+	}
+	catalog := obj{"sessionUpdate": "available_commands_update", "availableCommands": available}
+	announce := func(id string) {
+		if len(s.Commands) > 0 {
+			write(obj{"jsonrpc": "2.0", "method": "session/update", "params": obj{"sessionId": id, "update": catalog}})
+		}
+	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 16<<20)
 	known := map[string]bool{}
@@ -57,12 +77,13 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		id := q.Params.SessionID
 		switch q.Method {
 		case "initialize":
-			ok(q.ID, obj{"protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
+			ok(q.ID, obj{"_meta": obj{"commands": catalog}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
 		case "initialized", "notifications/initialized":
 		case "session/new":
 			id = cascade.ID()
 			known[id] = true
 			ok(q.ID, obj{"sessionId": id})
+			announce(id)
 		case "session/load", "session/resume", "session/fork":
 			steps, e := s.Manager.Store.Load(id)
 			if e != nil || !known[id] && len(steps) == 0 {
@@ -78,6 +99,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			}
 			known[id] = true
 			ok(q.ID, obj{"sessionId": id})
+			announce(id)
 		case "session/cancel":
 			s.Manager.CancelTree(id)
 			ok(q.ID, obj{})
@@ -133,7 +155,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 					}
 					write(obj{"jsonrpc": "2.0", "method": "session/update", "params": obj{"sessionId": id, "update": security.RedactACP(update)}})
 				}
-				result, e := s.Run(ctx, id, prompt, emit)
+				result, e := s.prompt(ctx, id, prompt, emit)
 				if errors.Is(e, context.Canceled) {
 					ok(q.ID, obj{"stopReason": "cancelled"})
 					return
@@ -153,4 +175,14 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	wg.Wait()
 	return sc.Err()
+}
+
+func (s Server) prompt(ctx context.Context, id, prompt string, emit func(string, string)) (string, error) {
+	text := strings.TrimSpace(prompt)
+	for _, cmd := range s.Commands {
+		if text == "/"+cmd.Name {
+			return cmd.Run(ctx, id)
+		}
+	}
+	return s.Run(ctx, id, prompt, emit)
 }

@@ -58,6 +58,7 @@ func Decode(input json.RawMessage) (Args, error) {
 }
 
 type Runtime struct {
+	Enabled                  func(string) bool
 	Model                    string
 	Steps                    []Step
 	Emit                     func(string, string)
@@ -77,7 +78,9 @@ type Runtime struct {
 	Handoff                  func(string, string) error
 	Ask                      func(string) (string, error)
 	Remote                   map[string]string
-	Proxy                    *security.Proxy
+	// An optional subset of Remote used only by MCP calls and server listings.
+	MCPServers map[string]string
+	Proxy      *security.Proxy
 }
 
 func New(m *cascade.CascadeManager, id, state string, roots []string) *Runtime {
@@ -114,6 +117,9 @@ type Registry map[string]Tool
 func (r *Runtime) Registry() Registry {
 	reg := Registry{}
 	for name := range specs {
+		if r.Enabled != nil && !r.Enabled(name) {
+			continue
+		}
 		if r.Permissions != nil && !r.Permissions.Allows(name) {
 			continue
 		}
@@ -235,6 +241,9 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 	if r.Permissions != nil && !r.Permissions.Allows(name) {
 		return Result{}, errors.New("agent capability denied")
 	}
+	if r.Enabled != nil && !r.Enabled(name) {
+		return Result{}, errors.New("tool disabled by admin policy or agent depth limit")
+	}
 	a, e := Decode(v)
 	if e != nil {
 		return Result{}, e
@@ -296,7 +305,7 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 		return text(a.Content), r.Record(name, a.Content)
 	case "list_plugin_accounts":
 		keys := []string{}
-		for k := range r.Remote {
+		for k := range r.mcpServers() {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
@@ -338,11 +347,18 @@ func (r *Runtime) search(ctx context.Context, name string, a Args) (Result, erro
 	}
 	return r.limit(strings.Join(hits, "\n"))
 }
+func (r *Runtime) mcpServers() map[string]string {
+	if r.MCPServers != nil {
+		return r.MCPServers
+	}
+	return r.Remote
+}
+
 func (r *Runtime) remote(ctx context.Context, name string, a Args, v json.RawMessage) (Result, error) {
-	key := name
+	endpoint := r.Remote[name]
 	body := string(v)
 	if method := map[string]string{"list_resources": "resources/list", "read_resource": "resources/read", "call_mcp_tool": "tools/call"}[name]; method != "" {
-		key = a.Server
+		endpoint = r.mcpServers()[a.Server]
 		params := map[string]any{}
 		if name == "call_mcp_tool" {
 			params["name"] = a.Tool
@@ -352,7 +368,6 @@ func (r *Runtime) remote(ctx context.Context, name string, a Args, v json.RawMes
 		}
 		body = encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params, "id": cascade.ID()})
 	}
-	endpoint := r.Remote[key]
 	if endpoint == "" {
 		return Result{}, errors.New("adapter not configured")
 	}

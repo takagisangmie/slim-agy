@@ -99,7 +99,7 @@ func cli(root, base string, args ...string) *exec.Cmd {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	cmd.Env = append(cmd.Env, "AGY_PROVIDER=anthropic", "AGY_SKILLS_DIR="+filepath.Join(root, ".test-global-skills"), "USERPROFILE="+filepath.Join(root, ".test-home"), "HOME="+filepath.Join(root, ".test-home"), "ANTHROPIC_API_KEY=local-only", "ANTHROPIC_BASE_URL="+base+"/provider", "ANTHROPIC_MODEL=mock")
+	cmd.Env = append(cmd.Env, "AGY_ADMIN_SETTINGS=", "APPDATA="+filepath.Join(root, ".test-home"), "XDG_CONFIG_HOME="+filepath.Join(root, ".test-home"), "AGY_PROVIDER=anthropic", "AGY_SKILLS_DIR="+filepath.Join(root, ".test-global-skills"), "USERPROFILE="+filepath.Join(root, ".test-home"), "HOME="+filepath.Join(root, ".test-home"), "ANTHROPIC_API_KEY=local-only", "ANTHROPIC_BASE_URL="+base+"/provider", "ANTHROPIC_MODEL=mock")
 	return cmd
 }
 func runCLI(t *testing.T, dir, base, stdin string, args ...string) string {

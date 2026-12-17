@@ -27,17 +27,21 @@ type Task struct {
 	done   chan struct{}
 	stdin  io.WriteCloser
 	output strings.Builder
+	log    *taskLog
 	err    error
 }
 
 func (t *Task) Write(b []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.log != nil {
+		t.log.write(b)
+		t.log.appendPending(time.Now(), t.output.String())
+		return len(b), nil
+	}
 	return t.output.Write(b)
 }
-func (t *Task) status() (string, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+func (t *Task) statusHeaderLocked() string {
 	state := "RUNNING"
 	select {
 	case <-t.done:
@@ -47,7 +51,7 @@ func (t *Task) status() (string, error) {
 		}
 	default:
 	}
-	return fmt.Sprintf("TaskId=%s %s\n%s", t.ID, state, t.output.String()), t.err
+	return fmt.Sprintf("TaskId=%s %s\n", t.ID, state)
 }
 
 type Tasks struct {
@@ -67,6 +71,7 @@ func (r *Runtime) newTask(ctx context.Context, daemon bool) (*Task, context.Cont
 	end := r.Manager.Track(r.ID, daemon)
 	return t, ctx, func(e error) {
 		t.mu.Lock()
+		t.closeLog()
 		t.err = e
 		close(t.done)
 		t.mu.Unlock()
@@ -109,8 +114,7 @@ func (r *Runtime) manage(a Args) (Result, error) {
 	default:
 		return Result{}, errors.New("invalid task action")
 	}
-	s, _ := t.status()
-	return r.limit(s)
+	return r.taskResult(t, false)
 }
 func CommandEnv() []string {
 	var env []string
@@ -195,6 +199,11 @@ func (r *Runtime) command(ctx context.Context, a Args, workflow bool) (Result, e
 	cmd.Dir = dir
 	cmd.Env = CommandEnv()
 	t, run, finish := r.newTask(ctx, a.IsDaemon)
+	if !a.Sync || a.IsDaemon {
+		t.mu.Lock()
+		t.startLog(r.Roots)
+		t.mu.Unlock()
+	}
 	if a.MaxTimeoutMs > 0 && !a.IsDaemon {
 		var cancel context.CancelFunc
 		run, cancel = context.WithTimeout(run, time.Duration(a.MaxTimeoutMs)*time.Millisecond)
@@ -249,7 +258,11 @@ func (r *Runtime) command(ctx context.Context, a Args, workflow bool) (Result, e
 		go func() { _, _ = io.WriteString(in, a.Input); _ = in.Close() }()
 	}
 	if r.Record != nil {
-		if e = r.Record("task", map[string]any{"id": t.ID, "daemon": a.IsDaemon}); e != nil {
+		record := map[string]any{"id": t.ID, "daemon": a.IsDaemon}
+		if t.log != nil {
+			record["output_path"] = t.log.path
+		}
+		if e = r.Record("task", record); e != nil {
 			t.cancel()
 			return Result{}, e
 		}
@@ -264,12 +277,7 @@ func (r *Runtime) command(ctx context.Context, a Args, workflow bool) (Result, e
 			return Result{}, ctx.Err()
 		}
 	}
-	s, err := t.status()
-	out, e := r.limit(s)
-	if e != nil {
-		return out, e
-	}
-	return out, err
+	return r.taskResult(t, true)
 }
 
 type Cron [5]map[int]bool

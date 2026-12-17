@@ -140,7 +140,7 @@ func TestCLISubcommands(t *testing.T) {
 	d := t.TempDir()
 	srv := mock(t, func(int, provider.Request) provider.Block { return message("ok") })
 	cli := func(args ...string) string { return runCLI(t, d, srv.URL, "", args...) }
-	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.31-slim.2" && strings.Contains(cli("help"), "json-schema"), "help")
+	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.32-slim.1" && strings.Contains(cli("help"), "json-schema"), "help")
 	cli("--prompt", "hello")
 	id := strings.TrimSpace(cli("conversations", "list"))
 	check(t, id != "", "no id")
@@ -184,6 +184,9 @@ func TestManageTaskInputAndKill(t *testing.T) {
 	}
 	result := execute(t, r, "manage_task", tools.Args{Action: "kill", TaskID: id})
 	check(t, strings.Contains(result.Text, "context canceled"), result)
+	logged, err := os.ReadFile(filepath.Join(r.Roots[0], ".agy-output", id+".txt"))
+	must(t, err)
+	check(t, strings.Count(string(logged), "reply-hello") == 1, string(logged))
 }
 func TestArtifactStopsDispatch(t *testing.T) {
 	r := runtimeAt(t)

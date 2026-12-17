@@ -130,13 +130,13 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	return o, rest, nil
 }
 func Main(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
-	if e := run(ctx, args, in, out); e != nil {
+	if e := run(ctx, args, in, out, stderr); e != nil {
 		fmt.Fprintln(stderr, security.Redact(e.Error()))
 		return 1
 	}
 	return 0
 }
-func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	o, rest, err := parse(args, out)
 	if err != nil {
 		return err
@@ -156,7 +156,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if st, e := os.Lstat(state); e == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0) {
 		return errors.New("invalid state directory")
 	}
+	admin, err := loadAdmin()
+	if err != nil {
+		return err
+	}
 	if !o.Print && len(rest) == 1 && rest[0] == "skills" {
+		if !admin.feature("skills") {
+			return adminDenied("skills")
+		}
 		return json.NewEncoder(out).Encode(skills.Discover(root))
 	}
 	authCommand := !o.Print && len(rest) > 0 && rest[0] == "auth"
@@ -195,17 +202,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	o.Model = auth.Model
 	o.APIKey = ""
 	m := cascade.New(filepath.Join(state, "conversations"))
-	e := &Engine{Options: o, Auth: auth, Client: auth.client(), Roots: []string{root}, State: state, Manager: m}
-	for _, p := range o.Dirs {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return err
-		}
-		st, err := os.Stat(abs)
-		if err != nil || !st.IsDir() {
-			return errors.New("invalid --add-dir")
-		}
-		e.Roots = append(e.Roots, abs)
+	e := &Engine{Admin: admin, Options: o, Auth: auth, Client: auth.client(), Roots: []string{root}, State: state, Manager: m}
+	e.Roots, err = workspaceRoots(root, o.Dirs, stderr)
+	if err != nil {
+		return err
 	}
 	if o.Schema != "" {
 		e.Schema, err = getJSON(o.Schema)
@@ -221,6 +221,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		if err = decodeSettings([]byte(raw), &e.Config); err != nil {
 			return err
 		}
+	}
+	if !admin.feature("hooks") {
+		e.Config.Hooks = nil
 	}
 	mcpFile := filepath.Join(state, "mcp.json")
 	if e.Config.Remote == nil {
@@ -256,7 +259,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if !o.Print && len(rest) > 0 {
 		switch rest[0] {
 		case "acp":
-			srv := acp.Server{Manager: m, Run: e.Run}
+			if !admin.feature("acp") {
+				return adminDenied("acp")
+			}
+			srv := acp.Server{Manager: m, Run: e.Run, Commands: e.acpCommands()}
 			return srv.Serve(ctx, in, out)
 		case "conversations":
 			if len(rest) == 1 || rest[1] == "list" {
@@ -293,8 +299,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			}
 			return err
 		case "mcp":
+			if !admin.mcpEnabled() {
+				return adminDenied("MCP")
+			}
+			if len(rest) >= 3 && !admin.server(rest[2]) {
+				return adminDenied("MCP server")
+			}
 			if len(rest) == 1 || rest[1] == "list" {
 				for k, v := range e.Config.Remote {
+					if !admin.server(k) {
+						continue
+					}
 					fmt.Fprintln(out, k, security.Redact(v))
 				}
 				return nil
@@ -486,35 +501,9 @@ func (e *Engine) records(id, role string, out io.Writer) {
 	}
 }
 func (e *Engine) usage(ids []string, out io.Writer) error {
-	var sum provider.Usage
-	seen := map[string]bool{}
-	for len(ids) > 0 {
-		id := ids[0]
-		ids = ids[1:]
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		steps, err := e.Manager.Store.Load(id)
-		if err != nil {
-			return err
-		}
-		for _, st := range steps {
-			if st.Role == "agent" {
-				var link struct{ ID string }
-				if json.Unmarshal(st.Content, &link) == nil && cascade.ValidID(link.ID) {
-					ids = append(ids, link.ID)
-				}
-			}
-			if st.Role == "usage" {
-				var u provider.Usage
-				if err = json.Unmarshal(st.Content, &u); err != nil {
-					return err
-				}
-				sum.Input += u.Input
-				sum.Output += u.Output
-			}
-		}
+	sum, err := e.sumUsage(ids)
+	if err != nil {
+		return err
 	}
 	return json.NewEncoder(out).Encode(sum)
 }
@@ -539,16 +528,24 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		cmd, arg, _ := strings.Cut(line, " ")
 		switch cmd {
 		case "/changelog":
-			fmt.Fprintln(out, version.Version+" Windows, Linux and macOS. 1.5.31+ v2: OpenAI Chat Completions, API key profiles, Agent Skills, live steps, structured questions and swarm forks/model switching.")
+			fmt.Fprintln(out, version.Version+" adds incremental task logs, ACP /usage, local admin policies, --add-dir deduplication and clearer sign-in errors.")
 		case "/agents":
 			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
 				return err
 			}
 		case "/swarm":
+			if !e.Admin.tool("swarm") {
+				fmt.Fprintln(out, adminDenied("swarm"))
+				continue
+			}
 			if err = e.swarmCommand(ctx, id, arg, out); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 			}
 		case "/skills":
+			if !e.Admin.feature("skills") {
+				fmt.Fprintln(out, adminDenied("skills"))
+				continue
+			}
 			if err = json.NewEncoder(out).Encode(skills.Discover(e.Roots[0])); err != nil {
 				return err
 			}
@@ -558,6 +555,19 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			if err = current.status(out); err != nil {
 				return err
 			}
+		case "/logout":
+			if arg != "" && arg != "--global" {
+				fmt.Fprintln(out, "expected /logout [--global]")
+				continue
+			}
+			if err = logout(e.State, arg == "--global"); err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+				continue
+			}
+			e.Auth.Key = ""
+			e.Client.Key = ""
+			e.Auth.Source = "logged_out"
+			fmt.Fprintln(out, "Signed out. Use /login to select a key.")
 		case "/login":
 			opts, extra, err := parse(strings.Fields(arg), io.Discard)
 			if err != nil || len(extra) > 0 {
@@ -668,4 +678,44 @@ func (e *Engine) swarmCommand(ctx context.Context, id, arg string, out io.Writer
 		fmt.Fprintln(out, security.Redact(v.Text))
 	}
 	return err
+}
+
+func workspaceRoots(root string, dirs []string, stderr io.Writer) ([]string, error) {
+	roots := []string{root}
+	if len(dirs) == 0 {
+		return roots, nil
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	seen := []os.FileInfo{info}
+	paths := map[string]bool{root: true}
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			return nil, errors.New("invalid --add-dir: empty directory")
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --add-dir %q: %w", dir, err)
+		}
+		if paths[abs] {
+			continue
+		}
+		paths[abs] = true
+		st, err := os.Stat(abs)
+		if os.IsNotExist(err) {
+			fmt.Fprintf(stderr, "warning: skipping --add-dir %q (directory does not exist)\n", security.Redact(abs))
+			continue
+		}
+		if err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("invalid --add-dir %q: expected an accessible directory", dir)
+		}
+		if slices.ContainsFunc(seen, func(old os.FileInfo) bool { return os.SameFile(old, st) }) {
+			continue
+		}
+		roots = append(roots, abs)
+		seen = append(seen, st)
+	}
+	return roots, nil
 }

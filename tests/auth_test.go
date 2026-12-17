@@ -24,7 +24,7 @@ func authCLI(t *testing.T, dir, home, stdin string, env []string, args ...string
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
-	cmd.Env = append(cmd.Env, "HOME="+home, "USERPROFILE="+home, "AGY_SKILLS_DIR="+filepath.Join(home, "skills"))
+	cmd.Env = append(cmd.Env, "AGY_ADMIN_SETTINGS=", "APPDATA="+home, "XDG_CONFIG_HOME="+home, "HOME="+home, "USERPROFILE="+home, "AGY_SKILLS_DIR="+filepath.Join(home, "skills"))
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	b, err := cmd.CombinedOutput()

@@ -56,6 +56,7 @@ func decodeSettings(b []byte, cfg *Settings) error {
 }
 
 type Engine struct {
+	Admin adminSettings
 	Options
 	Auth     credentials
 	Config   Settings
@@ -90,6 +91,15 @@ func (e *Engine) setup() error {
 	return nil
 }
 func (e *Engine) authorize(plan *harness.PlanExecute, name string, a tools.Args) error {
+	if !e.Admin.tool(name) {
+		return adminDenied(name)
+	}
+	switch name {
+	case "call_mcp_tool", "read_resource", "list_resources":
+		if !e.Admin.server(a.Server) {
+			return adminDenied("MCP server")
+		}
+	}
 	if plan.Planning && !tools.PlanSafe(name) {
 		return errors.New("plan mode is read-only")
 	}
@@ -274,7 +284,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	r.Ask = e.Ask
 	r.Emit = emit
-	r.Remote = cfg.Remote
+
 	if cfg.Network != nil || e.Sandbox {
 		r.Proxy = &security.Proxy{Rules: cfg.Network}
 	}
@@ -286,7 +296,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	r.Authorize = func(name string, a tools.Args) error { return e.authorize(&plan, name, a) }
 	e.bindAgents(r)
-	r.Skills = skills.Discover(r.Roots[0])
+	if e.Admin.feature("skills") {
+		r.Skills = skills.Discover(r.Roots[0])
+	}
 	reg := r.Registry()
 	h := hooks.Hooks{Events: cfg.Hooks}
 	h.Prompt = func(c context.Context, p, input string) (string, error) {
@@ -370,7 +382,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		if err != nil {
 			return provider.Response{}, err
 		}
-		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: reg.Schemas(plan.Planning, cfg.Remote)}
+		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: reg.Schemas(plan.Planning, r.Remote)}
 		if model.Effort != "" && model.Effort != "none" {
 			req.OutputConfig = map[string]string{"effort": model.Effort}
 		}
@@ -402,7 +414,7 @@ func (e *Engine) bindAgents(r *tools.Runtime) {
 	id := r.ID
 	opts, cfg, client := e.Options, e.Config, e.Client
 	r.Model = opts.Model
-	r.MaxDepth = cfg.MaxNestingDepth
+	e.Admin.apply(r, cfg)
 	r.Delegate = func(c context.Context, childID, dir, task string, d tools.Definition) (string, error) {
 		child := tools.New(e.Manager, childID, r.State, []string{dir})
 		child.Team = r.Team
@@ -416,7 +428,7 @@ func (e *Engine) bindAgents(r *tools.Runtime) {
 		if err := r.Record("agent", map[string]string{"id": childID, "role": d.Name, "workspace": dir}); err != nil {
 			return "", err
 		}
-		worker := &Engine{Options: opts, Config: cfg, Manager: e.Manager, Client: client, Roots: child.Roots, State: r.State, Log: e.Log}
+		worker := &Engine{Admin: e.Admin, Options: opts, Config: cfg, Manager: e.Manager, Client: client, Roots: child.Roots, State: r.State, Log: e.Log}
 		worker.Model = r.Team.ModelFor(childID, opts.Model)
 		worker.Config.PlannerModel = ""
 		if err := worker.setup(); err != nil {

@@ -1,29 +1,26 @@
 # slim-agy
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.31-slim.2`）** 是一款零外部模块依赖、原生直连 API Key 的跨平台单文件洁净室 Go 编码 CLI，对齐上游 **`1.5.31`**，支持 **Windows x64**、**macOS（Apple Silicon / Intel）** 与 **Linux（x64 / ARM64）**。
+**`slim-agy`（`1.5.32-slim.1`）** 是一款支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
-> 纯 Go 标准库构建（`CGO_ENABLED=0`）。Linux 与 macOS 单文件仅 **8.3–9.2 MiB**；Windows x64 版（**23.6 MiB**，较原版缩小 **12.5×**）通过 SHA-256 校验的 `AGYOVL01` PE Overlay 内嵌 `rg.exe` 与官方 PSF `Python 3.13.3`。
->
-> 隶属 `slim-*` 洁净室精简编码 Agent 家族：
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)**（`2.1.348-slim.2`，87–121 MiB —— Node 24 SEA · Skills · 自定义后台子代理 · Hooks · Worktree）
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)**（`1.5.31-slim.2`，8.3–23.6 MiB —— Go + Windows 内嵌 Python 3.13.3/`rg` · Cascade · Swarm · `update_steps` · ACP）
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)**（`0.177.4-slim.2`，6.5–11.2 MiB —— Go + Windows 内嵌 `rg` · 42× 精简 · Responses/Chat/Messages · `apply_patch`）
+Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
+
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.1`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.1`）。
 
 ---
 
 ## 安装
 
-前往 [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`：
+前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.31-slim.2`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.1`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.58 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.54 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.19 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.01 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.31 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.64 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.60 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.25 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.06 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.38 MiB |
 
 ### macOS 与 Linux
 
@@ -75,9 +72,36 @@ slim-agy acp
 slim-agy
 ```
 
-- **双协议直连**：支持 `--provider anthropic`（Anthropic Messages `/v1/messages`）与 `--provider openai`（Chat Completions `/v1/chat/completions`，兼容 OpenAI、DeepSeek、OpenRouter、Ollama、vLLM）。优先级：CLI 参数 → 环境变量（`AGY_PROVIDER`、`ANTHROPIC_*`、`OPENAI_*`、`DEEPSEEK_API_KEY`）→ 工作区/用户目录认证文件。
-- **凭据持久化**：`auth login` 在终端关闭回显读取密钥，以原子替换写入 `.agy-clone/auth.json`（加 `--global` 写入用户目录）。Windows 限制仅当前用户 DACL 访问，Unix 使用 `0700` 目录与 `0600` 文件权限。
-- **完整 Agent 引擎**：支持 Cascade JSONL WAL、检查点与分叉；**Agent Skills（`SKILL.md`）**（自动扫描 `.agents/skills`、`.agent/skills` 与 `~/.agents/skills`）；**`update_steps`** 实时步骤清单、**`ask_question`**、**`run_workflow`**（Python 工作流）、**增强 `swarm`**（任务分片、历史 `fork`、按组/全部 `all` 热切模型与唤醒 `stopped` 成员）；支持 `--output-format stream-json`、`--json-schema`、Hooks、HTTP MCP、ACP stdio 与 REPL 命令（`/login`、`/config`、`/skills`、`/swarm`、`/agents`、`/usage`、`/changelog`）。
+使用 `--provider anthropic` 连接 Anthropic Messages 接口，或使用 `--provider openai` 连接兼容 Chat Completions 的服务。命令行参数优先，其后依次为环境变量（`AGY_PROVIDER`、`ANTHROPIC_*`、`OPENAI_*`、`DEEPSEEK_API_KEY`）、工作区配置和用户配置。
+
+`auth login` 在终端关闭回显并原子写入 `.agy-clone/auth.json`。加上 `--global` 可写入用户目录。Windows 限制为当前用户访问，Unix 目录权限为 `0700`，文件权限为 `0600`。
+
+交互模式支持 `/login`、`/logout`、`/config`、`/skills`、`/swarm`、`/agents`、`/usage` 和 `/changelog`。代理可以从 `.agents/skills`、`.agent/skills` 与 `~/.agents/skills` 发现技能，使用 `update_steps` 更新进度，使用 `ask_question` 请求选择，也可以通过 `swarm` 分派任务、分叉会话和切换模型。
+
+Cascade 以 JSONL 格式在本地记录预写日志，支持检查点和会话分叉。可用 `--output-format stream-json` 输出事件流，或用 `--json-schema` 约束响应结构。程序还支持钩子、基于 HTTP 的 MCP 服务和通过标准输入输出通信的 ACP。
+
+## 本版变化
+
+- 后台命令将新增的 UTF-8 内容追加到 `.agy-output/<任务编号>.txt`。查询状态时复用同一文件，大段输出可按字节偏移继续读取。写入失败后，重试间隔从 100 毫秒逐次翻倍，最长 30 秒。任务退出时再尝试写入一次。
+- ACP 在初始化结果的 `_meta.commands` 中提供命令目录，并在新建或恢复会话时发送 `available_commands_update`。`/usage` 无需调用模型，按当前会话消息序列化后的每四个字节估算一个词元，并分别汇总输入、输出和总用量，重复引用与分叉复制的记录只计一次。`/skills` 在本地列出技能，`/compact` 调用模型生成摘要。
+- `--add-dir` 会合并指向同一目录的参数。目录不存在时向标准错误输出警告并跳过，空参数、普通文件或无法访问的路径仍会报错。
+- 模型服务返回 HTTP 401 或 403 时，程序提示重新登录。`/logout` 清除当前密钥并删除工作区凭据，`/logout --global` 删除用户凭据。若密钥来自环境变量，请同时更新对应变量。
+
+## 本地管理策略
+
+可用 `AGY_ADMIN_SETTINGS` 指定策略文件路径。未指定时，程序依次查找 `os.UserConfigDir()/slim-agy/admin_settings.json` 和 `~/.agy-clone/admin_settings.json`，采用首个找到的文件。默认位置没有文件时，程序维持原有行为。显式路径无法读取、配置格式错误或深度为负数时，程序会报错退出。
+
+```json
+{
+  "agentControls": { "allowSubagents": true, "allowSwarm": false, "maxDepth": 2 },
+  "mcpControls": { "enabled": true, "allowedServers": ["docs"] },
+  "featureControls": { "skills": true, "hooks": false, "run_workflow": false }
+}
+```
+
+上例允许子代理嵌套两层，禁用群组、钩子和工作流，并将 MCP 服务限定为 `docs`。子代理继承策略，用户设置只能进一步缩小权限。`allowSubagents: false` 或 `maxDepth: 0` 会关闭委派。`mcpControls.enabled: false` 或空的 `allowedServers` 会禁用所有 MCP 服务。省略名单时不增加服务限制。
+
+`featureControls` 支持 `skills`、`hooks`、`acp`、`shell`、`workflows`、`memory` 和具体工具名。设置为 `false` 会禁用相应功能，`true` 不会覆盖权限检查。由组织管理时，请限制策略文件的写权限。按名称筛选服务不会验证服务地址。
 
 ---
 
@@ -85,8 +109,8 @@ slim-agy
 
 | 能力 | macOS 与 Linux | Windows x64 发行版 |
 |---|---|---|
-| Shell | `bash -c`，回退 `sh -c` | `pwsh` → 系统 Windows PowerShell 5.1（UTF-8）→ `cmd.exe` |
-| 进程树清理 | 每条命令独立进程组（`-pid` SIGKILL 回收） | Win32 Job Object（关闭即终止 `0x2000`） |
+| 命令解释器 | `bash -c`，回退 `sh -c` | `pwsh` → 系统 Windows PowerShell 5.1（UTF-8）→ `cmd.exe` |
+| 进程树清理 | 每条命令独立进程组（`-pid` SIGKILL 回收） | Windows 作业对象（关闭即终止 `0x2000`） |
 | 文件搜索 | 优先系统 `rg`，缺失时回退纯 Go 搜索 | SHA-256 校验内嵌 `rg.exe` → 系统 `rg` → 纯 Go 搜索 |
 | Python 工作流 | 系统 `python3`，回退 `python` | SHA-256 校验内嵌 Python 3.13.3 → 系统 `python.exe`/`py.exe` |
 
@@ -96,7 +120,7 @@ slim-agy
 
 ## 从源码构建与验证
 
-需使用 Go 1.27+（见 [go.mod](go.mod)，零外部依赖）：
+需使用 Go 1.27+（见 [go.mod](go.mod)，零外部依赖）。
 
 ```sh
 # macOS / Linux
@@ -106,7 +130,7 @@ go test -count=1 ./...
 ```
 
 ```powershell
-# Windows（含 SHA-256 校验的 ripgrep 与 Python 3.13.3 Overlay）
+# Windows（含 SHA-256 校验的 ripgrep 与 Python 3.13.3 内嵌组件）
 .\scripts\fetch-assets.ps1
 .\scripts\build-standalone.ps1 -Assets .build\assets
 go vet ./...
@@ -114,11 +138,11 @@ go test -count=1 ./...
 .\scripts\build-release.ps1
 ```
 
-[GitHub Actions](.github/workflows/ci-release.yml) 会在 Ubuntu、macOS 和 Windows 上原生运行 `go vet ./...` 与 `go test -count=1 ./...`，推送 `v*` 标签且三平台全绿后自动构建 5 平台单文件并发布 Release。
+[GitHub Actions](.github/workflows/ci-release.yml) 会在 Ubuntu、macOS 和 Windows 上原生运行 `go vet ./...` 与 `go test -count=1 ./...`，推送 `v*` 标签且三平台测试通过后，自动构建五个单文件并发布新版本。
 
 ---
 
 ## 版本规范与免责声明
 
-- **版本规范**：采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.31-slim.2` 对应上游 `1.5.31`）。
-- **免责声明**：本项目为面向研究与本地 API Key 使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows Overlay 第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.1` 对应上游 `1.5.32`）。
+- 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

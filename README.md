@@ -1,15 +1,12 @@
 # slim-agy
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.31-slim.2`)** is a zero-dependency, API-key-native, single-file clean-room Go coding CLI for **Windows x64**, **macOS (Apple Silicon & Intel)**, and **Linux (x64 & ARM64)** tracking upstream `1.5.31`.
+**`slim-agy` (`1.5.32-slim.1`)** is a single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`) and connects directly to model providers using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
 
-> Built purely with the Go standard library (`CGO_ENABLED=0`). Linux and macOS binaries are **8.3–9.2 MiB**; Windows x64 (**23.6 MiB**, **12.5× smaller** than upstream) bundles SHA-256-verified `rg.exe` and official PSF `Python 3.13.3` via an `AGYOVL01` PE Overlay.
->
-> Part of the `slim-*` clean-room coding agent family:
-> - **[`takagisangmie/slim-cc`](https://github.com/takagisangmie/slim-cc)** (`2.1.348-slim.2`, 87–121 MiB — Node 24 SEA · Skills · Custom Subagents · Hooks · Worktree)
-> - **[`takagisangmie/slim-agy`](https://github.com/takagisangmie/slim-agy)** (`1.5.31-slim.2`, 8.3–23.6 MiB — Go + Windows Python 3.13.3/`rg` · Cascade · Swarm · `update_steps` · ACP)
-> - **[`takagisangmie/slim-cdx`](https://github.com/takagisangmie/slim-cdx)** (`0.177.4-slim.2`, 6.5–11.2 MiB — Go + Windows `rg` · 42× smaller · Responses/Chat/Messages · `apply_patch`)
+The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
+
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.1`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.1`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.1`).
 
 ---
 
@@ -17,13 +14,13 @@
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.5.31-slim.2`) |
+| Platform | CPU | Release Asset | Size (`v1.5.32-slim.1`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.58 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.54 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.19 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.01 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.31 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.64 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.60 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.25 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.06 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.38 MiB |
 
 ### macOS and Linux
 
@@ -75,9 +72,36 @@ slim-agy acp
 slim-agy
 ```
 
-- **Dual Protocol**: `--provider anthropic` (Anthropic Messages `/v1/messages`) or `--provider openai` (Chat Completions `/v1/chat/completions`, compatible with OpenAI, DeepSeek, OpenRouter, Ollama, and vLLM). Precedence: CLI flags → env (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`) → workspace/global auth profiles.
-- **Credential Storage**: `auth login` reads keys without terminal echo and stores `.agy-clone/auth.json` (or `~/.agy-clone/auth.json` with `--global`) atomically using a per-user Windows DACL or Unix `0700`/`0600` permissions.
-- **Agent Harness**: Cascade JSONL WAL + checkpoints + forks, **Agent Skills (`SKILL.md`)** across `.agents/skills`, `.agent/skills`, and `~/.agents/skills`, **`update_steps`**, **`ask_question`**, **`run_workflow`** (Python), **Enhanced `swarm`** (task sharding, history `fork`, `model` group/`all` hot-switch & stopped-worker revival), `--output-format stream-json`, `--json-schema`, Hooks, HTTP MCP, ACP stdio, and REPL commands (`/login`, `/config`, `/skills`, `/swarm`, `/agents`, `/usage`, `/changelog`).
+Use `--provider anthropic` for Anthropic Messages or `--provider openai` for Chat Completions services such as OpenAI, DeepSeek, OpenRouter, Ollama, and vLLM. Command-line flags take precedence over environment variables (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`), followed by workspace and user profiles.
+
+`auth login` disables terminal echo and atomically writes `.agy-clone/auth.json`. Pass `--global` to store the file in your home directory. Windows restricts access to the current user. Unix uses `0700` directories and `0600` files.
+
+Interactive commands include `/login`, `/logout`, `/config`, `/skills`, `/swarm`, `/agents`, `/usage`, and `/changelog`. The agent discovers skills in `.agents/skills`, `.agent/skills`, and `~/.agents/skills`. It can report progress with `update_steps`, collect choices through `ask_question`, and use `swarm` to divide tasks, fork conversations, or switch models.
+
+Cascade stores session events in a local JSONL write-ahead log and supports checkpoints and forks. Use `--output-format stream-json` for event streams or `--json-schema` for structured responses. The CLI also supports hooks, HTTP MCP servers, and ACP over standard input and output.
+
+## Changes in this release
+
+- Background commands append new UTF-8 output to `.agy-output/<task-id>.txt`. Status checks reuse the file and return a byte offset for long output. Write failures trigger exponential backoff from 100 ms to 30 seconds, with one final write attempt at exit.
+- ACP includes the command catalog in `_meta.commands` during initialization and sends `available_commands_update` when a client creates or restores a session. `/usage` estimates context at four serialized message bytes per token and reports input, output, and total tokens locally. It counts repeated session links and inherited usage records once. `/skills` lists skills locally. `/compact` calls the model to summarize the session.
+- Repeated `--add-dir` flags pointing to the same directory count once. Missing directories produce a warning on standard error and are skipped. Empty arguments, files, and inaccessible paths still fail.
+- HTTP 401 and 403 responses include sign-in guidance. `/logout` clears the active key and removes the workspace profile. Use `/logout --global` to remove the user profile. Update any environment variables that supply credentials separately.
+
+## Local administrator policy
+
+Set `AGY_ADMIN_SETTINGS` to a file path. Otherwise the CLI checks `os.UserConfigDir()/slim-agy/admin_settings.json` and then `~/.agy-clone/admin_settings.json`, using the first file found. Absent default files leave behavior unchanged. An unreadable explicit path, malformed policy, or negative depth stops startup.
+
+```json
+{
+  "agentControls": { "allowSubagents": true, "allowSwarm": false, "maxDepth": 2 },
+  "mcpControls": { "enabled": true, "allowedServers": ["docs"] },
+  "featureControls": { "skills": true, "hooks": false, "run_workflow": false }
+}
+```
+
+This example allows two levels of subagents, disables swarm, hooks, and workflows, and permits only the MCP server named `docs`. Workers inherit the policy. User settings can impose tighter limits. Set `allowSubagents` to `false` or `maxDepth` to `0` to disable delegation. Set `mcpControls.enabled` to `false` or `allowedServers` to `[]` to block all MCP servers. Omitting the list leaves names unrestricted.
+
+`featureControls` accepts `skills`, `hooks`, `acp`, `shell`, `workflows`, `memory`, and individual tool names. A value of `false` disables the feature. A value of `true` preserves ordinary permission checks. Restrict write access to managed files. The server list filters names and does not verify endpoint addresses.
 
 ---
 
@@ -96,7 +120,7 @@ slim-agy
 
 ## Build & Verify from Source
 
-Requires Go 1.27+ (declared in [go.mod](go.mod), zero external modules):
+Requires Go 1.27+ (declared in [go.mod](go.mod), zero external modules).
 
 ```sh
 # macOS / Linux
@@ -120,5 +144,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- **Versioning**: `<upstream-version>-slim.<patch>` (e.g., `1.5.31-slim.2` tracks upstream `1.5.31`).
-- **Disclaimer**: Independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.1` tracks upstream `1.5.32`).
+- This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
