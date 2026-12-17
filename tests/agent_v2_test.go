@@ -75,7 +75,7 @@ func TestStepsAndQuestions(t *testing.T) {
 	execute(t, r, "update_steps", json.RawMessage(`{"steps":[{"title":"c","status":"skipped"}]}`))
 	saved, err := r.Manager.Store.Load(r.ID)
 	must(t, err)
-	check(t, events == 2 && len(saved) == 2 && saved[1].Role == "steps" && len(r.Steps) == 1 && r.Steps[0].Title == "c", "steps were not replaced")
+	check(t, events == 2 && len(saved) == 4 && saved[0].Role == "artifact" && saved[1].Role == "steps" && saved[3].Role == "steps" && len(r.Steps) == 1 && r.Steps[0].Title == "c", "steps were not replaced")
 	raw := json.RawMessage(`{"questions":[{"question":"Pick","options":["red","blue"],"is_multi_select":true},{"question":"Pick one","options":["a","b"]}]}`)
 	res := execute(t, r, "ask_question", raw)
 	check(t, strings.Contains(res.Text, "non_interactive") && json.Valid([]byte(res.Text)), res)
@@ -196,7 +196,7 @@ func TestSwarmCLIUsageAndModel(t *testing.T) {
 		}
 	})
 	s := runCLI(t, t.TempDir(), srv.URL, "start\n/usage\n/swarm\n/agents\n/changelog\n/exit\n")
-	check(t, calls.Load() == 7 && workers.Load() == 2 && strings.Contains(s, `"input_tokens":49`) && strings.Contains(s, `"output_tokens":21`) && strings.Contains(s, `"model":"changed"`) && strings.Contains(s, "1.5.32-slim.3") && strings.Contains(s, "/usage"), s, calls.Load())
+	check(t, calls.Load() == 7 && workers.Load() == 2 && strings.Contains(s, `"input_tokens":49`) && strings.Contains(s, `"output_tokens":21`) && strings.Contains(s, `"model":"changed"`) && strings.Contains(s, "1.5.32-slim.4") && strings.Contains(s, "/usage"), s, calls.Load())
 }
 
 func TestSwarmLiveModelAndKill(t *testing.T) {

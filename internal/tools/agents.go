@@ -32,7 +32,7 @@ type Definition struct {
 
 func (d Definition) Allows(name string) bool {
 	switch name {
-	case "write_file", "edit_file", "run_command", "run_workflow", "memory_write", "memory_delete", "desktop", "generate_image", "manage_task":
+	case "write_artifact", "write_file", "edit_file", "run_command", "run_workflow", "memory_write", "memory_delete", "desktop", "generate_image", "manage_task":
 		return d.EnableWriteTools
 	case "define_subagent", "invoke_subagent", "manage_subagents", "swarm", "send_message", "swarm_wait", "post_message":
 		return d.EnableSubagentTools
@@ -104,7 +104,22 @@ func (r *Runtime) spawn(ctx context.Context, a Args, swarm bool) (Result, error)
 	}
 	t := r.Team
 	t.mu.Lock()
+	if a.TypeName == "" && !swarm {
+		a.TypeName = a.Type
+	}
+	if a.TypeName == "" && (a.Role == "research" || a.Role == "self") {
+		a.TypeName = a.Role
+	}
 	d, ok := t.Definitions[a.TypeName]
+	switch a.TypeName {
+	case "research":
+		d, ok = Definition{Name: "research", SystemPrompt: "Investigate with read-only tools. Return evidence with paths and relevant lines."}, true
+	case "self":
+		d, ok = Definition{Name: "self", EnableWriteTools: true, EnableSubagentTools: true, EnableMCPTools: true}, true
+		if a.Fork == "" {
+			a.Fork = r.ID
+		}
+	}
 	if a.TypeName != "" && !ok {
 		t.mu.Unlock()
 		return Result{}, errors.New("unknown agent type")
@@ -143,7 +158,9 @@ func (r *Runtime) spawn(ctx context.Context, a Args, swarm bool) (Result, error)
 	var history []cascade.Step
 	if a.Fork != "" {
 		source := t.CoordinatorID
-		if a.Fork != "coordinator" {
+		if a.Fork == r.ID {
+			source = r.ID
+		} else if a.Fork != "coordinator" {
 			m := t.find(a.Fork)
 			if m == nil {
 				t.mu.Unlock()
@@ -234,6 +251,12 @@ func (r *Runtime) agents(ctx context.Context, name string, a Args) (Result, erro
 	case "invoke_subagent":
 		return r.spawn(ctx, a, false)
 	case "swarm":
+		if a.Action == "fork" {
+			if a.Fork == "" {
+				a.Fork = "coordinator"
+			}
+			a.Action = "add"
+		}
 		if a.Action == "add" || a.Action == "" || a.Action == "spawn" || a.Action == "create" || a.Action == "start" {
 			return r.spawn(ctx, a, true)
 		}
@@ -271,8 +294,8 @@ func (r *Runtime) agents(ctx context.Context, name string, a Args) (Result, erro
 	case "swarm":
 		return r.manageSwarm(ctx, a)
 	case "define_subagent":
-		if strings.TrimSpace(a.Name) == "" {
-			return Result{}, errors.New("missing agent name")
+		if strings.TrimSpace(a.Name) == "" || a.Name == "research" || a.Name == "self" {
+			return Result{}, errors.New("missing or reserved agent name")
 		}
 		t.Definitions[a.Name] = a.Definition
 		return text("defined " + a.Name), nil
@@ -324,7 +347,7 @@ func (r *Runtime) forkHistory(source string) ([]cascade.Step, error) {
 		switch st.Role {
 		case "checkpoint":
 			history = []cascade.Step{st}
-		case "assistant", "tool", "timer", "user":
+		case "assistant", "tool", "timer", "user", "sensitive_read":
 			history = append(history, st)
 		}
 	}

@@ -3,10 +3,12 @@ package tools
 import (
 	"agy/internal/cascade"
 	"agy/internal/security"
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,9 +17,10 @@ import (
 )
 
 const ToolLimit = 8192
-const PreviewLimit = 46080
+const ReadLimit = 46080
+const PreviewLimit = ReadLimit
 
-func Preview(s string) string { return s[:min(len(s), PreviewLimit)] }
+func Preview(s string) string { return s[:boundary(s, min(len(s), PreviewLimit))] }
 
 type Result struct {
 	Text           string
@@ -27,7 +30,10 @@ type Result struct {
 func text(s string) Result { return Result{Text: s} }
 func encode(x any) string  { b, _ := json.Marshal(x); return string(b) }
 func (r *Runtime) limit(s string) (Result, error) {
-	if len(s) <= ToolLimit {
+	return r.limitBytes(s, ReadLimit)
+}
+func (r *Runtime) limitBytes(s string, limit int) (Result, error) {
+	if len(s) <= limit {
 		return text(s), nil
 	}
 	name := filepath.Join(".agy-output", cascade.ID()+".txt")
@@ -38,7 +44,7 @@ func (r *Runtime) limit(s string) (Result, error) {
 	if e = cascade.Atomic(p, []byte(s)); e != nil {
 		return Result{}, e
 	}
-	n := boundary(s, ToolLimit)
+	n := boundary(s, limit)
 	return text(s[:n] + fmt.Sprintf("\n[truncated %d bytes total, read_file Path=%s ByteOffset=%d]", len(s), filepath.ToSlash(name), n)), nil
 }
 func boundary(s string, n int) int {
@@ -57,36 +63,47 @@ func ReadFile(path string, start, end, offset int) (string, error) {
 	if start < 1 || end < 0 || end > 0 && end < start || offset < 0 {
 		return "", errors.New("invalid line range or offset")
 	}
-	b, e := os.ReadFile(path)
-	if e != nil {
-		return "", e
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
 	}
-	lo, hi := 0, len(b)
-	for line := 1; line < start; line++ {
-		i := bytes.IndexByte(b[lo:], '\n')
-		if i < 0 {
-			return "", errors.New("line outside file")
+	defer f.Close()
+	// Keep one page plus one byte for continuation detection even on long lines.
+	rd := bufio.NewReader(f)
+	var page []byte
+	skip := offset
+	line := 1
+	for end == 0 || line <= end {
+		piece, readErr := rd.ReadSlice('\n')
+		if readErr != nil && readErr != io.EOF && readErr != bufio.ErrBufferFull {
+			return "", readErr
 		}
-		lo += i + 1
-	}
-	if end > 0 {
-		hi = lo
-		for line := start; line <= end && hi < len(b); line++ {
-			i := bytes.IndexByte(b[hi:], '\n')
-			if i < 0 {
-				hi = len(b)
+		if line >= start {
+			n := min(skip, len(piece))
+			skip -= n
+			piece = piece[n:]
+			page = append(page, piece[:min(len(piece), ReadLimit+1-len(page))]...)
+			if len(page) > ReadLimit {
 				break
 			}
-			hi += i + 1
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr == nil {
+			line++
 		}
 	}
-	if offset > hi-lo {
+	if line < start {
+		return "", errors.New("line outside file")
+	}
+	if skip > 0 {
 		return "", errors.New("offset outside range")
 	}
-	s := string(b[lo+offset : hi])
-	if len(s) > ToolLimit {
-		n := boundary(s, ToolLimit)
-		s = s[:n] + fmt.Sprintf("\n[continue read_file same range ByteOffset=%d]", offset+n)
+	s := string(page)
+	if len(s) > ReadLimit {
+		n := boundary(s, ReadLimit)
+		s = s[:n] + fmt.Sprintf("\n[continue read_file Path=%s same range ByteOffset=%d]", filepath.ToSlash(path), offset+n)
 	}
 	return s, nil
 }
@@ -97,54 +114,105 @@ type Hunk struct {
 }
 
 func EditFile(path string, edits []Hunk) error {
+	before, err := readImage(path)
+	if err != nil {
+		return err
+	}
+	if !before.exists {
+		return os.ErrNotExist
+	}
+	out, _, err := applyHunks(string(before.data), edits)
+	if err != nil {
+		return err
+	}
+	return (image{out, before.mode, true}).restore(path)
+}
+
+func applyHunks(src string, edits []Hunk) ([]byte, string, error) {
 	if len(edits) == 0 {
-		return errors.New("no edits")
+		return nil, "", errors.New("no edits")
 	}
-	b, e := os.ReadFile(path)
-	if e != nil {
-		return e
-	}
-	src := string(b)
-	type span struct {
-		start, end int
-		value      string
-	}
+	type span struct{ start, end, index int }
 	var all []span
-	for _, edit := range edits {
-		if edit.Target == "" {
-			return errors.New("empty target")
+	problems := make([]string, len(edits))
+	for k, h := range edits {
+		if h.Target == "" {
+			problems[k] = "empty target"
+			continue
 		}
-		found := 0
+		first := len(all)
 		for pos := 0; pos < len(src); {
-			i := strings.Index(src[pos:], edit.Target)
+			i := strings.Index(src[pos:], h.Target)
 			if i < 0 {
 				break
 			}
 			i += pos
-			found++
-			if found > 1 && !edit.AllowMultiple {
-				return errors.New("ambiguous target")
+			if len(all) > first && !h.AllowMultiple {
+				problems[k] = "ambiguous target"
+				all = all[:first]
+				break
 			}
-			all = append(all, span{i, i + len(edit.Target), edit.Replacement})
+			all = append(all, span{i, i + len(h.Target), k})
 			pos = i + 1
 		}
-		if found == 0 {
-			return errors.New("target not found")
+		if first == len(all) && problems[k] == "" {
+			problems[k] = "target not found"
 		}
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].start < all[j].start })
+	sort.SliceStable(all, func(i, j int) bool { return all[i].start < all[j].start })
+	var furthest span
+	for _, s := range all {
+		if s.start < furthest.end {
+			problems[s.index] = "overlapping edits"
+			problems[furthest.index] = "overlapping edits"
+		}
+		if s.end > furthest.end {
+			furthest = s
+		}
+	}
+	var failures []string
+	for i, p := range problems {
+		if p != "" {
+			failures = append(failures, fmt.Sprintf("edit %d: %s", i+1, p))
+		}
+	}
+	if len(failures) > 0 {
+		return nil, "", errors.New(strings.Join(failures, ", "))
+	}
 	var out strings.Builder
 	last := 0
 	for _, s := range all {
-		if s.start < last {
-			return errors.New("overlapping edits")
-		}
 		out.WriteString(src[last:s.start])
-		out.WriteString(s.value)
+		out.WriteString(edits[s.index].Replacement)
 		last = s.end
 	}
 	out.WriteString(src[last:])
-	return cascade.Atomic(path, []byte(out.String()))
+	return []byte(out.String()), diffSummary(src, out.String()), nil
+}
+
+// Count lines added and removed, accounting for unchanged lines between hunks.
+func diffSummary(old, next string) string {
+	a, b := strings.SplitAfter(old, "\n"), strings.SplitAfter(next, "\n")
+	counts := map[string]int{}
+	for _, s := range a {
+		if s != "" {
+			counts[s]++
+		}
+	}
+	plus, minus := 0, 0
+	for _, s := range b {
+		if s != "" {
+			if counts[s] > 0 {
+				counts[s]--
+			} else {
+				plus++
+			}
+		}
+	}
+	for _, n := range counts {
+		minus += n
+	}
+	return fmt.Sprintf("+%d/-%d", plus, minus)
 }
 
 type ArtifactMetadata struct {
@@ -214,27 +282,47 @@ func (r *Runtime) file(name string, a Args) (Result, error) {
 	case "read_file", "computer_sandbox_read":
 		v, e := ReadFile(path, a.StartLine, a.EndLine, a.ByteOffset)
 		return text(v), e
-	case "write_file":
-		e = WriteFile(path, a.Content, a.Overwrite, a.Append)
-	case "edit_file":
+	}
+	before, err := readImage(path)
+	if err != nil {
+		return Result{}, err
+	}
+	var after []byte
+	var diff string
+	if name == "write_file" {
+		if a.Append && a.Overwrite {
+			return Result{}, errors.New("append conflicts with overwrite")
+		}
+		if before.exists && !a.Append && !a.Overwrite {
+			return Result{}, os.ErrExist
+		}
+		after = []byte(a.Content)
+		if a.Append {
+			after = append(bytes.Clone(before.data), after...)
+		}
+		diff = diffSummary(string(before.data), string(after))
+	} else {
+		if !before.exists {
+			return Result{}, os.ErrNotExist
+		}
 		if a.Target != "" {
 			a.Edits = append([]Hunk{{a.Target, a.Replacement, a.AllowMultiple}}, a.Edits...)
 		}
-		e = EditFile(path, a.Edits)
+		after, diff, err = applyHunks(string(before.data), a.Edits)
+		if err != nil {
+			return Result{}, err
+		}
 	}
-	if e != nil {
-		return Result{}, e
+	if err = r.commit(path, a.Path, false, before, after, diff); err != nil {
+		return Result{}, err
 	}
-	res := text("updated " + a.Path)
+	res := text("updated " + a.Path + " " + diff)
 	if a.ArtifactMetadata != nil {
 		res.Review = a.ArtifactMetadata.RequestFeedback
 		res.Text += " " + encode(a.ArtifactMetadata)
 		if r.Record != nil {
-			e = r.Record("artifact", a)
+			err = r.Record("artifact", map[string]any{"path": a.Path, "metadata": a.ArtifactMetadata})
 		}
 	}
-	if e == nil && r.Record != nil {
-		e = r.Record("file_change", a)
-	}
-	return res, e
+	return res, err
 }

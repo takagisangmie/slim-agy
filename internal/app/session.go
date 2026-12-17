@@ -6,13 +6,13 @@ import (
 	"agy/internal/hooks"
 	"agy/internal/provider"
 	"agy/internal/security"
-	"agy/internal/skills"
+
 	"agy/internal/tools"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
+
 	"strings"
 	"sync"
 )
@@ -69,9 +69,15 @@ type Engine struct {
 	Log      func(string)
 	mu       sync.Mutex
 	sessions map[string]*tools.Runtime
+	headers  map[string]environment
 }
 
+func (e *Engine) configureWindow() {
+	window, format := e.Config.Window, e.Client.Format
+	e.Client.Fit = func(r provider.Request) (provider.Request, error) { return harness.HardFit(r, window, format) }
+}
 func (e *Engine) setup() error {
+	e.configureWindow()
 	e.sessions = map[string]*tools.Runtime{}
 	p := e.Config.Permissions
 	for access, items := range [][]string{p.Deny, p.Ask, p.Allow} {
@@ -91,6 +97,9 @@ func (e *Engine) setup() error {
 	return nil
 }
 func (e *Engine) authorize(plan *harness.PlanExecute, name string, a tools.Args) error {
+	return e.authorizeAction(plan, name, a, false)
+}
+func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools.Args, direct bool) error {
 	if !e.Admin.tool(name) {
 		return adminDenied(name)
 	}
@@ -133,6 +142,12 @@ func (e *Engine) authorize(plan *harness.PlanExecute, name string, a tools.Args)
 		}
 		res.Action = "write_file"
 		res.Target = ".git/worktrees"
+	case "read_artifact":
+		res.Action = "read_file"
+	case "write_artifact":
+		res.Action = "write_file"
+	case "grep_search":
+		res.Action = "search_files"
 	case "computer_sandbox_read":
 		res.Action = "read_file"
 	case "read_file", "write_file", "edit_file", "list_directory", "search_files", "memory_write", "memory_delete":
@@ -152,7 +167,14 @@ func (e *Engine) authorize(plan *harness.PlanExecute, name string, a tools.Args)
 	default:
 		return nil
 	}
-	decision := e.Grants.Decide(res)
+	fallback := security.Ask
+	if direct && name == "run_command" && !manual {
+		fallback = security.Allow
+	}
+	decision := e.Grants.DecideWithFallback(res, fallback)
+	if name == "grep_search" || name == "read_artifact" || name == "write_artifact" {
+		decision = min(decision, e.Grants.DecideWithFallback(security.Resource{Action: name, Target: a.Path}, security.Allow))
+	}
 	if decision == security.Deny {
 		return errors.New("policy denied " + name)
 	}
@@ -204,6 +226,10 @@ func (e *Engine) restore(id string, r *tools.Runtime) ([]provider.Message, error
 	var messages []provider.Message
 	for _, step := range steps {
 		switch step.Role {
+		case "sensitive_read":
+			if r != nil {
+				r.Sensitivity.ObserveSensitive()
+			}
 		case "tool_groups":
 			if r != nil {
 				if err = json.Unmarshal(step.Content, &r.ToolGroups); err != nil {
@@ -221,7 +247,7 @@ func (e *Engine) restore(id string, r *tools.Runtime) ([]provider.Message, error
 			if err = json.Unmarshal(step.Content, &c); err != nil {
 				return nil, err
 			}
-			messages = []provider.Message{provider.User("Conversation summary\n" + c.Summary)}
+			messages = []provider.Message{provider.User(c.Handoff())}
 		case "timer", "user":
 			var s string
 			if err = json.Unmarshal(step.Content, &s); err != nil {
@@ -254,7 +280,8 @@ func (e *Engine) compact(ctx context.Context, id string) error {
 		}
 	}
 	c, err := harness.Checkpoint(steps, func(prompt string) (string, error) {
-		v, err := e.Client.Generate(ctx, provider.Request{Model: e.Model, MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}, nil)
+		req := provider.Request{Model: e.Model, MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}
+		v, err := e.Client.Generate(ctx, req, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
 		}
@@ -302,8 +329,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	r.Authorize = func(name string, a tools.Args) error { return e.authorize(&plan, name, a) }
 	e.bindAgents(r)
-	if e.Admin.feature("skills") {
-		r.Skills = skills.Discover(r.Roots[0])
+	env, err := e.environment(r)
+	if err != nil {
+		return "", err
 	}
 	reg := r.Registry()
 	h := hooks.Hooks{Events: cfg.Hooks}
@@ -327,6 +355,12 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	if err != nil {
 		return "", err
 	}
+	if parentID == "" && strings.Contains(prompt, "@") {
+		prompt, err = expandReferences(ctx, r, prompt)
+		if err != nil {
+			return "", err
+		}
+	}
 	if e.AllTools {
 		r.EnableAllGroups()
 	}
@@ -348,13 +382,17 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		w = 128000
 	}
 	limit := harness.MaxTokenLimit(w, cfg.MaxOutputTokens, cfg.MaxTokenLimit)
-	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && len(b)/4 >= limit {
-		if err = e.compact(ctx, id); err != nil {
-			return "", err
-		}
-		history, err = e.history(id)
-		if err != nil {
-			return "", err
+	history = harness.MicroCompact(history, 2)
+	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && (len(b)/4 >= limit || len(b)+8192 >= w-cfg.MaxOutputTokens) {
+		if err = e.compact(ctx, id); err == nil {
+			history, err = e.history(id)
+			if err != nil {
+				return "", err
+			}
+		} else if ctx.Err() != nil {
+			return "", ctx.Err()
+		} else if e.Log != nil {
+			e.Log("summary failed, using bounded history")
 		}
 	}
 	if err = r.Record("user", prompt); err != nil {
@@ -365,7 +403,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	if r.Permissions != nil {
 		overrides += "\n" + r.Permissions.SystemPrompt
 	}
-	rules := harness.LoadRules(filepath.Join(e.State, "global"), r.Roots[0], 16384)
+	rules := env.Rules
 	machine := harness.Machine{Tools: reg, Save: r.Record, Hooks: h, Goal: harness.NewGoalStopHook(cfg.Goal), Limit: harness.NewMaxGeneratorInvocationsHook()}
 	if cfg.MaxGeneratorInvocations > 0 {
 		machine.Limit = harness.NewMaxGeneratorInvocationsHook(cfg.MaxGeneratorInvocations)
@@ -387,7 +425,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		if parentID != "" {
 			model.ID = r.Team.ModelFor(id, model.ID)
 		}
-		sys, err := harness.Render("system", harness.Mixins{Skills: r.Skills, Root: r.Roots[0], Overrides: overrides, Rules: rules, NonInteractive: e.Ask == nil, Planning: plan.Planning, Dual: plan.Dual(), Handoff: plan.Handoff, Effort: model.Effort, Schema: e.Schema, Auto: r.Gate != nil})
+		sys, err := harness.Render("system", harness.Mixins{Skills: env.Skills, Root: env.Root, OS: env.OS, Shell: env.Shell, Branch: env.Branch, Overrides: overrides, Rules: rules, NonInteractive: e.Ask == nil, Planning: plan.Planning, Dual: plan.Dual(), Handoff: plan.Handoff, Effort: model.Effort, Schema: e.Schema, Auto: r.Gate != nil})
 		if err != nil {
 			return provider.Response{}, err
 		}
@@ -427,6 +465,9 @@ func (e *Engine) bindAgents(r *tools.Runtime) {
 	r.Delegate = func(c context.Context, childID, dir, task string, d tools.Definition) (string, error) {
 		child := tools.New(e.Manager, childID, r.State, []string{dir})
 		child.Team = r.Team
+		if r.Sensitivity.Sensitive() {
+			child.Sensitivity.ObserveSensitive()
+		}
 		child.Depth = r.Depth + 1
 		child.Permissions = &d
 		if dir != r.Roots[0] {

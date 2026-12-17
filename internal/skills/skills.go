@@ -25,7 +25,7 @@ func (s Skill) Resolve() (string, error) {
 
 func Discover(project string) []Skill {
 	type dir struct{ root, sub string }
-	dirs := []dir{{project, ".agents/skills"}, {project, ".agent/skills"}}
+	dirs := []dir{{project, ".agents/skills"}, {project, ".agent/skills"}, {project, ".agy/skills"}}
 	if override := os.Getenv("AGY_SKILLS_DIR"); override != "" {
 		dirs = append(dirs, dir{override, "."})
 	} else if home, err := os.UserHomeDir(); err == nil {

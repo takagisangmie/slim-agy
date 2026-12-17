@@ -146,26 +146,32 @@ func InternalURL(raw string) bool {
 	return h == "localhost" || strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".local") || ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified())
 }
 func (s *PermissionGrantStore) Decide(r Resource) Access {
+	return s.DecideWithFallback(r, Ask)
+}
+
+// A typed terminal command carries user intent, but explicit policy still wins.
+func (s *PermissionGrantStore) DecideWithFallback(r Resource, fallback Access) Access {
 	if r.Internal || r.OrganizationBlocked || r.DisabledSkill || r.FileBlocked || r.Action == "url" && InternalURL(r.Target) {
 		return Deny
 	}
 	r.Normalize()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	access, matched := s.CheckCommandLists(r)
 	for _, g := range s.Effective {
-		if matches(g, r) {
-			return g.Access
+		if matches(g, r) && (!matched || g.Access < access) {
+			access, matched = g.Access, true
 		}
 	}
-	if a, ok := s.CheckCommandLists(r); ok {
-		return a
+	if matched {
+		return access
 	}
 	for _, g := range s.DefaultGrants {
 		if matches(g, r) {
 			return g.Access
 		}
 	}
-	return Ask
+	return fallback
 }
 
 var DefaultDeny = []string{".aws", ".config", ".docker", ".env", ".gitcookies", ".gnupg", ".kube", ".netrc", ".ssh", "Desktop", "Documents", "Downloads", "_netrc"}

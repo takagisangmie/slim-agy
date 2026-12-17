@@ -13,6 +13,7 @@ import (
 type Rule struct{ Path, Body string }
 type Mixins struct {
 	Skills                                   []skills.Skill
+	OS, Shell, Branch                        string
 	Root, Overrides, Effort, Handoff, Schema string
 	Rules                                    []Rule
 	NonInteractive, Auto, Planning, Dual     bool
@@ -25,35 +26,72 @@ func Render(name string, v any) (string, error) {
 	e := templates.ExecuteTemplate(&out, name+".tmpl", v)
 	return out.String(), e
 }
+
+// Rules are loaded from low to high priority. Evict the least local entries first.
 func LoadRules(global, root string, budget int) []Rule {
 	var rules []Rule
 	size := 0
+	seen := map[string]bool{}
+	load := func(base, rel string) {
+		if base == "" {
+			return
+		}
+		path, err := security.Resolve([]string{base}, rel, false)
+		if err != nil || seen[path] {
+			return
+		}
+		st, err := os.Lstat(path)
+		if err != nil || !st.Mode().IsRegular() || st.Size() > int64(budget) {
+			return
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		seen[path] = true
+		body := strings.ReplaceAll(security.Redact(string(b)), "</RULE>", "&lt;/RULE&gt;")
+		rules = append(rules, Rule{path, body})
+		size += len(body)
+		for size > budget && len(rules) > 0 {
+			size -= len(rules[0].Body)
+			rules = rules[1:]
+		}
+	}
+	dir := func(base, rel string) {
+		if base == "" {
+			return
+		}
+		st, err := os.Lstat(base)
+		if err != nil || !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return
+		}
+		path, err := security.Resolve([]string{base}, rel, false)
+		if err != nil {
+			return
+		}
+		entries, _ := os.ReadDir(path)
+		for _, d := range entries {
+			if strings.HasSuffix(d.Name(), ".md") {
+				load(base, filepath.Join(rel, d.Name()))
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		dir(home, ".agy/rules")
+	}
 	for _, base := range []string{global, root} {
 		if base == "" {
 			continue
 		}
-		files, _ := filepath.Glob(filepath.Join(base, "rules", "*.md"))
-		files = append(files, filepath.Join(base, "GEMINI.md"), filepath.Join(base, "AGENTS.md"))
-		for _, path := range files {
-			if _, e := security.Resolve([]string{base}, path, false); e != nil {
-				continue
-			}
-			b, e := os.ReadFile(path)
-			if e != nil {
-				continue
-			}
-			n := len(b)
-			if n > budget {
-				continue
-			}
-			body := strings.ReplaceAll(string(b), "</RULE>", "&lt;/RULE&gt;")
-			rules = append(rules, Rule{path, body})
-			size += n
-			for size > budget && len(rules) > 0 {
-				size -= len(rules[0].Body)
-				rules = rules[1:]
-			}
+		st, err := os.Lstat(base)
+		if err != nil || !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			continue
 		}
+		dir(base, "rules")
+		dir(base, ".agy/rules")
+		dir(base, ".antigravity/rules")
+		load(base, "GEMINI.md")
+		load(base, "AGENTS.md")
 	}
 	return rules
 }

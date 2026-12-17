@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.3`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.4`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.3`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.3`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.2`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.4`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.4`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.3`）。
 
 ---
 
@@ -14,13 +14,13 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.3`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.4`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.66 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.60 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.27 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.08 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.38 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.76 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.70 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.37 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.18 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.50 MiB |
 
 ### macOS 与 Linux
 
@@ -76,15 +76,15 @@ slim-agy
 
 `auth login` 在终端关闭回显并原子写入 `.agy-clone/auth.json`。加上 `--global` 可写入用户目录。Windows 限制为当前用户访问，Unix 目录权限为 `0700`，文件权限为 `0600`。
 
-交互模式支持 `/login`、`/logout`、`/config`、`/skills`、`/swarm`、`/agents`、`/usage` 和 `/changelog`。代理可以从 `.agents/skills`、`.agent/skills` 与 `~/.agents/skills` 发现技能，使用 `update_steps` 更新进度，使用 `ask_question` 请求选择，也可以通过 `swarm` 分派任务、分叉会话和切换模型。
+交互模式支持 `/login`、`/logout`、`/config`、`/skills`、`/swarm`、`/agents`、`/usage` 和 `/changelog`。代理可以从 `.agents/skills`、`.agent/skills`、`.agy/skills` 与 `~/.agents/skills` 发现技能，使用 `update_steps` 更新进度，使用 `ask_question` 请求选择，也可以通过 `swarm` 分派任务、分叉会话和切换模型。
 
 Cascade 以 JSONL 格式在本地记录预写日志，支持检查点和会话分叉。可用 `--output-format stream-json` 输出事件流，或用 `--json-schema` 约束响应结构。程序还支持钩子、基于 HTTP 的 MCP 服务和通过标准输入输出通信的 ACP。
 
 ## 请求体积与输出上限
 
-普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,492 字节**，比原先的 8,148 字节减少 57.1%。实际词元数量取决于模型。
+普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,737 字节**，比原先的 8,148 字节减少 54.1%。实际词元数量取决于模型。
 
-代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `plan`、`subagent`、`swarm`、`mcp`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
+代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `search`、`artifacts`、`plan`、`subagent`、`swarm`、`mcp`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
 
 Anthropic Messages 请求最多标记三个 `cache_control: {"type":"ephemeral"}` 断点，分别位于系统文本、最后一个工具和最新用户消息中最后一个符合条件的内容块。后两个断点随请求增长而移动。带签名的思考块和已保存的历史保持不变。OpenAI 适配器继续使用原有的 Chat Completions 格式。
 
@@ -94,6 +94,39 @@ Anthropic 和 OpenAI 兼容协议每次生成的输出上限均默认为 32,768 
 slim-agy --max-tokens 8192 -p "检查测试"
 slim-agy --all-tools
 ```
+
+## 会话与交互操作
+
+```sh
+slim-agy sessions list
+slim-agy resume --last
+slim-agy fork --last
+slim-agy resume SESSION_ID
+```
+
+`fork` 复制会话及工件，输出新会话编号，沿用原工作目录。如需隔离工作副本，使用 `workspace: "branch"` 派发子代理。`research` 用于只读调查，`self` 继承会话上下文，`define_subagent` 可定义自有角色。`swarm` 工具组提供任务分片、共享协作板、成员状态查询、切换模型和终止任务。
+
+会话首次启动时记录工作目录、操作系统、命令解释器、可读取的 Git 分支、规则正文与技能元数据。先读取 `~/.agy/rules/*.md`，再读取原有全局规则和工作区规则。每个范围内依次检查 `rules/`、`.agy/rules/`、`.antigravity/rules/`，最后加载 `GEMINI.md` 和 `AGENTS.md`。目录中的规则按文件名排序，超过 16 KiB 时优先移除较早加载的低优先级内容。修改规则后可用 `/clear` 开启新会话。
+
+| 输入 | 用途 |
+|---|---|
+| `@src/main.go` 或 `@"含空格的路径"` | 在用户提示中展开获准读取的文件内容。 |
+| `!命令` | 直接运行本地命令，仍受显式审批规则、沙箱和计划模式限制。 |
+| `/rules`、`/skills`、`/mcp` | 查看已加载的规则路径、技能元数据与允许使用的服务名称。 |
+| `/steps`、`/artifacts`、`/artifacts task.md`、`/diff` | 查看步骤、列出或读取会话工件、查看文件改动。 |
+| `/usage`、`/cost`、`/context` | 在本地查看累计词元、未缓存输入、缓存读取、输出、缓存命中率和上下文大小。 |
+| `/mode [auto\|accept-edits\|plan]`、`/plan`、`/model`、`/swarm` | 查看或切换执行模式、模型和管理协作组。 |
+| `/compact`、`/rewind [N]`、`/clear` | 压缩上下文、撤销最近若干轮（默认一轮）或开始新会话。 |
+
+`artifacts` 工具组提供 `write_artifact` 和 `read_artifact`。工件保存在 `.agy-clone/brain/<会话编号>/`。可将计划写入 `implementation_plan.md`，将验证记录写入 `walkthrough.md`，在 `scratch/` 中保存草稿。`update_steps` 维护 `task.md`。会话记录和 `.agy-clone/checkpoints/` 下的文件原始快照属于本地私有数据，请妥善保护。
+
+`edit_file` 既可接收单个目标和替换文本，也可传入 `{"path":"a.txt","edits":[{"target":"旧值","replacement":"新值"}]}`。所有目标均按修改前的原文定位。目标缺失、匹配不唯一或区间重叠时，会列出失败块编号并取消整次写入。成功后显示增删行数摘要。回滚会先核对文件摘要，再恢复当前会话中由文件工具记录的写入、编辑和工件。检测到外部修改或跨越分叉点时停止。命令、独立子代理会话及外部操作的副作用不在回滚范围内。
+
+`search_files` 使用字面匹配，加载 `search` 后可用 `grep_search` 进行正则搜索。两者都遵循各级 `.gitignore`，排除 `.git` 和 `node_modules`，支持 `includes`、`excludes` 通配模式数组、`output_mode`（`content`、`files_only`、`count`）及 `context` 上下文行数。命令预览上限为 8,192 字节，每页读取上限为 46,080 字节。较长输出提供续读路径和字节偏移。通过 `manage_task` 的 `Action: "log"` 和 `ByteOffset` 增量读取后台输出，使用 `send_input` 发送交互输入。
+
+上下文管理先在请求中缩短较早的大型工具结果，保留最近两轮完整内容。需要时由模型总结决策和未决问题，并附上步骤、工件和变更路径。最后按保守的字节预算裁剪较早的完整回合和成对的工具调用与结果，续写也执行同一检查。固定指令或工具定义过大时仍会明确报错。请求裁剪不会修改原始会话记录。
+
+敏感文件访问尝试会留下审计记录。`.env` 等默认拒绝路径仍不可读取。已识别的私钥和凭据文件只返回脱敏标记，后续高影响操作需复核。权限优先级依次为拒绝、询问和允许。
 
 ## 会话与工作区行为
 
@@ -159,5 +192,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.3` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.4` 对应上游 `1.5.32`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

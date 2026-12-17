@@ -48,6 +48,7 @@ func (e *Engine) sumUsage(ids []string) (provider.Usage, error) {
 					continue
 				}
 				counted[event] = true
+				sum.CacheRead += u.CacheRead
 				sum.Input += u.Input
 				sum.Output += u.Output
 			}
@@ -77,7 +78,7 @@ func (e *Engine) usageReport(_ context.Context, id string) (string, error) {
 	if window <= 0 {
 		window = 128000
 	}
-	b, err := json.Marshal(object{"context_tokens_estimate": estimate, "context_window": window, "messages": len(history), "input_tokens": sum.Input, "output_tokens": sum.Output, "total_tokens": sum.Input + sum.Output})
+	b, err := json.Marshal(object{"context_tokens_estimate": estimate, "context_window": window, "messages": len(history), "input_tokens": sum.Input, "output_tokens": sum.Output, "cache_read": sum.CacheRead, "total_tokens": sum.Input + sum.CacheRead + sum.Output})
 	return string(b), err
 }
 

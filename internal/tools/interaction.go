@@ -47,6 +47,19 @@ func (r *Runtime) updateSteps(steps []Step) (Result, error) {
 		}
 		steps[i].Title = security.Redact(s.Title)
 	}
+	var task strings.Builder
+	for _, s := range steps {
+		mark := " "
+		if s.Status == "done" {
+			mark = "x"
+		}
+		fmt.Fprintf(&task, "- [%s] %s (%s)\n", mark, s.Title, s.Status)
+	}
+	if r.State != "" && (r.Enabled == nil || r.Enabled("write_artifact")) {
+		if _, err := r.artifact("write_artifact", Args{Path: "task.md", Content: task.String()}); err != nil {
+			return Result{}, err
+		}
+	}
 	if err := r.Record("steps", steps); err != nil {
 		return Result{}, err
 	}

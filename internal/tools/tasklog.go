@@ -113,7 +113,7 @@ func (r *Runtime) taskResult(t *Task, propagateError bool) (Result, error) {
 	}
 	if t.log == nil {
 		t.mu.Unlock()
-		out, err := r.limit(header + output)
+		out, err := r.limitBytes(header+security.Redact(output), ToolLimit)
 		if err != nil {
 			return out, err
 		}

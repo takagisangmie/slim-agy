@@ -150,7 +150,7 @@ func TestLazyToolWireBudget(t *testing.T) {
 	first, second, third, fourth := take(), take(), take(), take()
 	core := decode(first)
 	t.Logf("first request: %d tools, %d bytes including cache_control", len(core), len(first.Tools))
-	check(t, first.MaxTokens == provider.DefaultMaxTokens && len(core) <= 16 && len(first.Tools) <= 4500 && bytes.Equal(first.Tools, second.Tools), "first tool budget or stability", len(core), len(first.Tools))
+	check(t, first.MaxTokens == provider.DefaultMaxTokens && len(core) <= 14 && len(first.Tools) <= 4500 && bytes.Equal(first.Tools, second.Tools), "first tool budget or stability", len(core), len(first.Tools))
 	for _, name := range strings.Fields("read_file write_file edit_file search_files list_directory run_command manage_task update_steps finish load_tools") {
 		check(t, contains(core, name), name)
 	}

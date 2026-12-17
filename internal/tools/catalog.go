@@ -15,6 +15,8 @@ var coreNames = []string{
 }
 
 var groups = map[string][]string{
+	"search":       {"grep_search"},
+	"artifacts":    {"read_artifact", "write_artifact"},
 	"plan":         {"enter_plan_mode", "exit_plan_mode"},
 	"subagent":     {"define_subagent", "invoke_subagent", "manage_subagents"},
 	"swarm":        {"swarm", "swarm_wait", "send_message", "post_message", "read_board"},
@@ -25,7 +27,7 @@ var groups = map[string][]string{
 	"extras":       {"search_transcript", "computer_sandbox_read", "schedule", "update_focus", "submit_verdict"},
 }
 
-var groupOrder = []string{"plan", "subagent", "swarm", "mcp", "ask_question", "memory", "remote", "extras"}
+var groupOrder = []string{"search", "artifacts", "plan", "subagent", "swarm", "mcp", "ask_question", "memory", "remote", "extras"}
 
 // Schemas only materializes the selected definitions. Dispatch still uses the
 // complete permission-filtered registry, including for calls in saved history.

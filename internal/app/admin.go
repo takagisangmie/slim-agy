@@ -112,6 +112,10 @@ func (p adminSettings) tool(name string) bool {
 		return p.agentsEnabled() && permitted(p.Agents.AllowSwarm) && permitted(p.Agents.SwarmEnabled) && !p.Agents.DisableSwarm && p.feature("swarm")
 	case "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 		return p.mcpEnabled() && (p.MCP.AllowedServers == nil || len(p.MCP.AllowedServers) > 0)
+	case "read_artifact", "write_artifact":
+		return p.feature("artifacts")
+	case "grep_search":
+		return p.feature("search_files")
 	case "run_command":
 		return p.feature("shell")
 	case "run_workflow":

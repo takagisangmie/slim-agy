@@ -83,7 +83,7 @@ func (t toolTimestampTool) Execute(ctx context.Context, raw json.RawMessage) (Re
 }
 func (t outputTruncationTool) Execute(ctx context.Context, raw json.RawMessage) (Result, error) {
 	v, e := t.Tool.Execute(ctx, raw)
-	if e != nil || len(v.Text) <= ToolLimit {
+	if e != nil || len(v.Text) <= ReadLimit {
 		return v, e
 	}
 	limited, e := t.runtime.limit(v.Text)

@@ -159,8 +159,9 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 }
 
 type Usage struct {
-	Input  int `json:"input_tokens"`
-	Output int `json:"output_tokens"`
+	CacheRead int `json:"cache_read_input_tokens,omitempty"`
+	Input     int `json:"input_tokens"`
+	Output    int `json:"output_tokens"`
 }
 type Response struct {
 	Content []Block `json:"content"`
@@ -184,6 +185,8 @@ type ModelAPIRetryConfig struct {
 	Backoff time.Duration
 }
 type Client struct {
+	// Fit runs before every attempt, including private continuation messages.
+	Fit                  func(Request) (Request, error)
 	BaseURL, Key, Format string
 	HTTP                 *http.Client
 	API                  ModelAPIRetryConfig
@@ -262,6 +265,12 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 	var prefix []Block
 	continuations := 0
 	for {
+		if c.Fit != nil {
+			r, err = c.Fit(r)
+			if err != nil {
+				return Response{}, err
+			}
+		}
 		res, e := c.generate(ctx, r, delta)
 		if res.Stop == "max_tokens" && (e != nil || res.Truncated()) {
 			if ctx.Err() != nil {
@@ -271,6 +280,7 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 				return Response{}, fmt.Errorf("max_tokens reached after %d continuations. Increase --max-tokens or request a smaller change", maxContinuations)
 			}
 			continuations++
+			prior.CacheRead += res.Usage.CacheRead
 			prior.Input += res.Usage.Input
 			prior.Output += res.Usage.Output
 			// The continuation is private to this request. Never replay partial JSON
@@ -308,6 +318,7 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 				if len(prefix) > 0 {
 					res.Content = append(prefix, res.Content...)
 				}
+				res.Usage.CacheRead += prior.CacheRead
 				res.Usage.Input += prior.Input
 				res.Usage.Output += prior.Output
 				return res, nil
@@ -340,14 +351,16 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 		}
 	}
 }
+func (r Request) Payload(format string) ([]byte, error) {
+	if format == "openai" {
+		return json.Marshal(chatRequest(r))
+	}
+	return r.MarshalJSON()
+}
 func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Response, error) {
 	var res Response
-	var payload any = r
 	openAI := c.Format == "openai"
-	if openAI {
-		payload = chatRequest(r)
-	}
-	data, e := json.Marshal(payload)
+	data, e := r.Payload(c.Format)
 	if e != nil {
 		return res, e
 	}
@@ -479,6 +492,9 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 			}
 		case "message_delta":
 			res.Stop = ev.Delta.Stop
+			if ev.Usage.CacheRead > 0 {
+				res.Usage.CacheRead = ev.Usage.CacheRead
+			}
 			res.Usage.Output = ev.Usage.Output
 		case "message_stop":
 			if len(parts) > 0 || len(openTools) > 0 {

@@ -93,6 +93,10 @@ type chatChunk struct {
 		Finish         string `json:"finish_reason"`
 	}
 	Usage *struct {
+		Details struct {
+			Cached int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+		Hit    int `json:"prompt_cache_hit_tokens"`
 		Input  int `json:"prompt_tokens"`
 		Output int `json:"completion_tokens"`
 	}
@@ -111,7 +115,8 @@ func readChat(rd io.Reader, stream bool, delta func(string)) (Response, error) {
 			return errors.New("chat completion failed")
 		}
 		if u := chunk.Usage; u != nil {
-			res.Usage = Usage{u.Input, u.Output}
+			cached := min(u.Input, max(u.Details.Cached, u.Hit))
+			res.Usage = Usage{Input: u.Input - cached, CacheRead: cached, Output: u.Output}
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {

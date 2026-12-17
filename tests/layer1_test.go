@@ -64,12 +64,12 @@ func execute(t *testing.T, r *tools.Runtime, n string, v any) tools.Result {
 	must(t, e)
 	return result
 }
-func TestMatrix52(t *testing.T) {
+func TestMatrix55(t *testing.T) {
 	r := runtimeAt(t)
 	reg := r.Registry()
-	check(t, len(reg) == 41, len(reg))
+	check(t, len(reg) == 44, len(reg))
 	parallel := strings.Fields("read_file run_command search_web list_resources read_resource search_marketplace update_focus")
-	serial := strings.Fields("ask_custom_permission ask_question call_mcp_tool computer_sandbox_read define_subagent desktop edit_file enter_plan_mode exit_plan_mode finish generate_image invoke_subagent list_directory list_plugin_accounts load_tools manage_subagents manage_task memory_delete memory_read memory_search memory_write post_message read_board run_workflow schedule search_files search_transcript send_message submit_verdict swarm swarm_wait update_steps webview_browser write_file")
+	serial := strings.Fields("grep_search read_artifact write_artifact ask_custom_permission ask_question call_mcp_tool computer_sandbox_read define_subagent desktop edit_file enter_plan_mode exit_plan_mode finish generate_image invoke_subagent list_directory list_plugin_accounts load_tools manage_subagents manage_task memory_delete memory_read memory_search memory_write post_message read_board run_workflow schedule search_files search_transcript send_message submit_verdict swarm swarm_wait update_steps webview_browser write_file")
 	for _, n := range append(parallel, serial...) {
 		v := reg[n]
 		_, declared := v.(tools.ConcurrencyDeclarer)
@@ -86,7 +86,7 @@ func TestMatrix52(t *testing.T) {
 				declared++
 			}
 		}
-		check(t, len(matrix) == 52 && declared == 14 && count == map[string]int{"read_file": 14, "edit_file": 8}[name], len(matrix), declared, count)
+		check(t, len(matrix) == 55 && declared == 14 && count == map[string]int{"read_file": 14, "edit_file": 8}[name], len(matrix), declared, count)
 	}
 	check(t, !tools.Concurrent(tools.Wrap(nil)), "nil delegate")
 }

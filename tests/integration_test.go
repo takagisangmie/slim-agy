@@ -140,7 +140,7 @@ func TestCLISubcommands(t *testing.T) {
 	d := t.TempDir()
 	srv := mock(t, func(int, provider.Request) provider.Block { return message("ok") })
 	cli := func(args ...string) string { return runCLI(t, d, srv.URL, "", args...) }
-	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.32-slim.3" && strings.Contains(cli("help"), "json-schema"), "help")
+	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.32-slim.4" && strings.Contains(cli("help"), "json-schema"), "help")
 	cli("--prompt", "hello")
 	id := strings.TrimSpace(cli("conversations", "list"))
 	check(t, id != "", "no id")
@@ -175,6 +175,8 @@ func TestManageTaskInputAndKill(t *testing.T) {
 	for {
 		status := execute(t, r, "manage_task", tools.Args{Action: "status", TaskID: id})
 		if strings.Contains(status.Text, "reply-hello") {
+			part := execute(t, r, "manage_task", tools.Args{Action: "log", TaskID: id, ByteOffset: 6})
+			check(t, strings.Contains(part.Text, "ByteOffset=") && strings.Contains(part.Text, "hello") && !strings.Contains(part.Text, "reply-"), part)
 			break
 		}
 		if time.Now().After(deadline) {

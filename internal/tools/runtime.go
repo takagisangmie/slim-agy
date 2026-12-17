@@ -4,6 +4,7 @@ import (
 	"agy/internal/cascade"
 	"agy/internal/provider"
 	"agy/internal/security"
+	"agy/internal/security/sensitivity"
 	"agy/internal/skills"
 	"context"
 	"encoding/json"
@@ -11,16 +12,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 )
 
 type Args struct {
-	Group              string
-	Groups             []string
-	Model, Fork, Title string
-	Steps              []Step
-	Questions          []Question
+	Includes, Excludes    []string
+	Context, ContextLines int
+	OutputMode, Pattern   string
+	Group                 string
+	Groups                []string
+	Model, Fork, Title    string
+	Steps                 []Step
+	Questions             []Question
 	Definition
 	Path, Content, Target, Replacement                              string
 	Overwrite, Append, AllowMultiple                                bool
@@ -60,6 +65,7 @@ func Decode(input json.RawMessage) (Args, error) {
 }
 
 type Runtime struct {
+	Sensitivity              security.Tracker
 	ToolGroups               []string
 	Enabled                  func(string) bool
 	Model                    string
@@ -146,23 +152,26 @@ func sorted(reg Registry) []string {
 }
 
 var specs = map[string]string{
-	"load_tools":            "groups!:a|Enable groups for this session: plan, subagent (branch workspaces), swarm, mcp, ask_question, memory, remote, extras (schedule, transcript, review), all.",
+	"load_tools":            "groups!:a|Enable groups for this session: search, artifacts, plan, subagent (branch workspaces), swarm, mcp, ask_question, memory, remote, extras (schedule, transcript, review), all.",
 	"read_file":             "Path! StartLine:i EndLine:i ByteOffset:i|Read an inclusive line range. Resume within that range with ByteOffset.",
 	"write_file":            "Path! Content! Overwrite:b Append:b ArtifactMetadata:o|Create a file. Select Overwrite or Append for existing files. Metadata supports Summary, UserFacing and RequestFeedback.",
 	"edit_file":             "Path! Target Replacement AllowMultiple:b Edits:h ArtifactMetadata:o|Replace exact original text atomically. Use Edits for multiple disjoint changes.",
 	"list_directory":        "Path!|List names in a directory.",
-	"search_files":          "Query! Path|Find file names or content containing Query.",
+	"search_files":          "Query! Path includes:a excludes:a output_mode context:i|Literal search. Modes: content, files_only, count.",
+	"grep_search":           "Query! Path includes:a excludes:a output_mode context:i|Regex search. Modes: content, files_only, count.",
+	"write_artifact":        "Path! Content! ArtifactMetadata:o|Save a session document or scratch/name.",
+	"read_artifact":         "Path! StartLine:i EndLine:i ByteOffset:i|Read a session artifact.",
 	"search_transcript":     "Query!|Find text in this conversation.",
 	"computer_sandbox_read": "Path!|Read a workspace file.",
 	"run_command":           "CommandLine! Cwd WaitMsBeforeAsync:i MaxTimeoutMs:i IsDaemon:b Sync:b|" + shellDescription + " A running TaskId can be checked with manage_task. Sync waits for exit.",
 	"run_workflow":          "Script ScriptPath Args:a Cwd WaitMsBeforeAsync:i Sync:b|Run one Python script or script path.",
-	"manage_task":           "Action! TaskId Input|Use list, status, send_input or kill.",
+	"manage_task":           "Action! TaskId Input ByteOffset:i|Use list, status, log (byte offset), send_input or kill.",
 	"schedule":              "DurationSeconds:i CronExpression Prompt! TimerCondition MaxIterations:i IsDaemon:b|Schedule a prompt by duration or five-field cron. Cancel early if TimerCondition file exists.",
 	"define_subagent":       "Name! Description SystemPrompt EnableWriteTools:b EnableSubagentTools:b EnableMCPTools:b|Register a restricted role.",
-	"invoke_subagent":       "TypeName Role Prompt! Workspace Async:b|Delegate a task to a role. Workspace is inherit, share or branch.",
+	"invoke_subagent":       "TypeName Role Prompt! Workspace Async:b|Use research for read-only work, self for a fork, or a custom TypeName. Workspace is inherit, share or branch.",
 	"manage_subagents":      "Action! AgentID|List, inspect or kill workers.",
 	"send_message":          "To! Message!|Send a message to a worker ID.",
-	"swarm":                 "action name n:i brief tasks:a workspace agent_id model fork title|Use add, status, models, title, model or kill. For add use inherit/share/branch workspace and optional fork from coordinator or worker name. Model targets a name, group-* or all.",
+	"swarm":                 "action name n:i brief tasks:a workspace agent_id model fork title|Use add, fork, status, models, title, model or kill. For add use inherit/share/branch workspace and optional fork from coordinator or worker name. Model targets a name, group-* or all.",
 	"post_message":          "Channel Message!|Post to the team board.",
 	"read_board":            "Channel|List board and incoming direct messages.",
 	"swarm_wait":            "|Wait until workers finish.",
@@ -236,7 +245,7 @@ func (reg Registry) schemas(names []string, planning bool, remote map[string]str
 }
 func PlanSafe(n string) bool {
 	switch n {
-	case "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
+	case "grep_search", "read_artifact", "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
 		return true
 	}
 	return false
@@ -255,6 +264,12 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 	if e != nil {
 		return Result{}, e
 	}
+	sensitive := (name == "read_file" || name == "computer_sandbox_read") && sensitivity.IsSensitive(a.Path)
+	if sensitive && r.Record != nil {
+		if err := r.Record("sensitive_access", map[string]string{"path": security.Redact(a.Path), "action": "read_attempt"}); err != nil {
+			return Result{}, err
+		}
+	}
 	if r.Authorize != nil {
 		if e = r.Authorize(name, a); e != nil {
 			return Result{}, e
@@ -263,12 +278,40 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 	if e = r.Gate.Check(name, a.Path); e != nil {
 		return Result{}, e
 	}
+	if err := r.Sensitivity.Check(name, a.Path); err != nil {
+		if r.Ask == nil {
+			return Result{}, err
+		}
+		answer, askErr := r.Ask("Sensitive file in this session. Allow " + name + "? [y/N] ")
+		if askErr != nil || !(strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes")) {
+			return Result{}, err
+		}
+	}
+	if sensitive {
+		path, err := security.Resolve(r.Roots, a.Path, false)
+		if err != nil {
+			return Result{}, err
+		}
+		st, err := os.Stat(path)
+		if err != nil || !st.Mode().IsRegular() {
+			return Result{}, errors.New("sensitive file unavailable")
+		}
+		r.Sensitivity.ObserveSensitive()
+		if r.Record != nil {
+			if err = r.Record("sensitive_read", map[string]string{"path": security.Redact(a.Path), "content": "<redacted>"}); err != nil {
+				return Result{}, err
+			}
+		}
+		return text("<redacted> sensitive file"), nil
+	}
 	switch name {
 	case "load_tools":
 		return r.loadTools(a)
+	case "read_artifact", "write_artifact":
+		return r.artifact(name, a)
 	case "read_file", "write_file", "edit_file", "computer_sandbox_read", "list_directory":
 		return r.file(name, a)
-	case "search_files", "search_transcript":
+	case "search_files", "grep_search", "search_transcript":
 		return r.search(ctx, name, a)
 	case "memory_read", "memory_write", "memory_search", "memory_delete":
 		return r.memory(name, a)
@@ -325,6 +368,9 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 }
 func (r *Runtime) search(ctx context.Context, name string, a Args) (Result, error) {
 	if a.Query == "" {
+		a.Query = a.Pattern
+	}
+	if a.Query == "" {
 		return Result{}, errors.New("missing query")
 	}
 	var hits []string
@@ -349,12 +395,12 @@ func (r *Runtime) search(ctx context.Context, name string, a Args) (Result, erro
 		if _, e := security.Resolve(r.Roots[:1], p, false); e != nil {
 			r.Gate.ObserveExternal()
 		}
-		hits, e = r.searchFiles(ctx, p, a.Query)
+		hits, e = r.searchFiles(ctx, p, a, name == "grep_search")
 		if e != nil {
 			return Result{}, e
 		}
 	}
-	return r.limit(strings.Join(hits, "\n"))
+	return r.limit(security.Redact(strings.Join(hits, "\n")))
 }
 func (r *Runtime) mcpServers() map[string]string {
 	if r.MCPServers != nil {

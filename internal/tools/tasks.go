@@ -110,6 +110,16 @@ func (r *Runtime) manage(a Args) (Result, error) {
 		if _, e := io.WriteString(in, a.Input); e != nil {
 			return Result{}, e
 		}
+	case "log", "output":
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		s := t.output.String()
+		if a.ByteOffset < 0 || a.ByteOffset > len(s) {
+			return Result{}, errors.New("invalid task log offset")
+		}
+		s = s[a.ByteOffset:]
+		n := boundary(s, min(len(s), ReadLimit))
+		return text(fmt.Sprintf("TaskId=%s ByteOffset=%d\n%s", t.ID, a.ByteOffset+n, security.Redact(s[:n]))), nil
 	case "status":
 	default:
 		return Result{}, errors.New("invalid task action")

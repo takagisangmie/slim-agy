@@ -27,6 +27,7 @@ type CortexStepCheckpoint struct {
 	Start     int               `json:"included_step_index_start"`
 	End       int               `json:"included_step_index_end"`
 	Intent    string            `json:"user_intent"`
+	Steps     json.RawMessage   `json:"steps,omitempty"`
 	Summary   string            `json:"session_summary"`
 	Requests  []string          `json:"captured_user_requests"`
 	Artifacts []json.RawMessage `json:"artifact_snapshots"`
@@ -42,8 +43,32 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 	}
 	c.Start = steps[0].Index
 	c.End = steps[len(steps)-1].Index
+	records := make([]cascade.Step, 0, len(steps))
 	for _, st := range steps {
+		if st.Role == "environment" || st.Role == "usage" {
+			continue
+		}
+		if st.Role == "tool" && len(st.Content) > 2048 {
+			var blocks []provider.Block
+			if json.Unmarshal(st.Content, &blocks) == nil {
+				for i := range blocks {
+					blocks[i].Content = clipMiddle(blocks[i].Content, 1024)
+				}
+				st.Content, _ = json.Marshal(blocks)
+			}
+		}
+		records = append(records, st)
 		switch st.Role {
+		case "checkpoint":
+			var old CortexStepCheckpoint
+			if json.Unmarshal(st.Content, &old) == nil {
+				c.Steps = old.Steps
+				c.Artifacts = old.Artifacts
+				c.Diffs = old.Diffs
+				c.Intent = old.Intent
+			}
+		case "steps":
+			c.Steps = st.Content
 		case "user":
 			var s string
 			if json.Unmarshal(st.Content, &s) == nil {
@@ -60,7 +85,7 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 			c.Tasks = append(c.Tasks, st.Content)
 		}
 	}
-	b, e := json.Marshal(steps)
+	b, e := json.Marshal(records)
 	if e != nil {
 		return c, e
 	}
@@ -81,4 +106,26 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 		}
 	}
 	return c, errors.New("summary retries exhausted")
+}
+
+// Handoff combines the model's decisions and open questions with exact state.
+func (c CortexStepCheckpoint) Handoff() string {
+	var b strings.Builder
+	b.WriteString("Conversation summary\n" + c.Summary)
+	if len(c.Steps) > 0 {
+		b.WriteString("\nSteps: " + string(c.Steps))
+	}
+	add := func(title string, records []json.RawMessage) {
+		seen := map[string]bool{}
+		for _, record := range records {
+			var item struct{ Path string }
+			if json.Unmarshal(record, &item) == nil && item.Path != "" && !seen[item.Path] {
+				b.WriteString("\n" + title + ": " + item.Path)
+				seen[item.Path] = true
+			}
+		}
+	}
+	add("Artifact", c.Artifacts)
+	add("Changed file", c.Diffs)
+	return b.String()
 }

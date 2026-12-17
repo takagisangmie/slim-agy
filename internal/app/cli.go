@@ -81,7 +81,7 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	fs.StringVar(&o.Provider, "provider", "", "anthropic or openai")
 	fs.BoolVar(&o.Global, "global", false, "use user auth file")
 	fs.Func("add-dir", "allow an additional directory", func(s string) error { o.Dirs = append(o.Dirs, s); return nil })
-	for _, k := range []string{"continue", "c"} {
+	for _, k := range []string{"continue", "last", "c"} {
 		fs.BoolVar(&o.Continue, k, false, "continue latest conversation")
 	}
 	for _, k := range []string{"conversation", "resume", "r"} {
@@ -91,7 +91,7 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	fs.StringVar(&o.LogFile, "log-file", "", "write redacted diagnostics")
 	fs.Usage = func() {
 		fs.SetOutput(out)
-		fmt.Fprintln(out, "slim-agy [options] [prompt]\nCommands  auth login|status|logout, skills, acp, conversations list|compact, mcp add|list|remove, agents, models, usage, help")
+		fmt.Fprintln(out, "slim-agy [options] [prompt]\nCommands  auth login|status|logout, skills, acp, sessions list, resume [--last|ID], fork [--last|ID], conversations list|compact, mcp add|list|remove, agents, models, usage, help")
 		fs.PrintDefaults()
 	}
 	var flags, rest []string
@@ -267,6 +267,49 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if len(rest) > 0 && (rest[0] == "resume" || rest[0] == "fork") && (!o.Print || args[0] == rest[0]) {
+		action := rest[0]
+		rest = rest[1:]
+		if !o.Continue && len(rest) > 0 {
+			o.Conversation = rest[0]
+			rest = rest[1:]
+		}
+		if o.Continue || o.Conversation == "" {
+			ids, err := m.Store.List()
+			if err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				return errors.New("no saved conversation")
+			}
+			o.Conversation = ids[0]
+			o.Continue = false
+		}
+		if action == "fork" {
+			steps, err := m.Store.Load(o.Conversation)
+			if err != nil {
+				return err
+			}
+			if len(steps) == 0 {
+				return errors.New("unknown conversation")
+			}
+			source := o.Conversation
+			o.Conversation, err = m.ForkConversation(source)
+			if err != nil {
+				return err
+			}
+			if err = e.runtime(source).CopyArtifacts(e.runtime(o.Conversation)); err != nil {
+				return err
+			}
+			if err = m.Store.Append(o.Conversation, "fork", map[string]string{"source": source}); err != nil {
+				return err
+			}
+			if !o.Print && len(rest) == 0 {
+				fmt.Fprintln(out, o.Conversation)
+				return nil
+			}
+		}
+	}
 	if !o.Print && len(rest) > 0 {
 		switch rest[0] {
 		case "acp":
@@ -275,7 +318,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 			srv := acp.Server{Manager: m, Run: e.Run, Commands: e.acpCommands()}
 			return srv.Serve(ctx, in, out)
-		case "conversations":
+		case "conversations", "sessions":
 			if len(rest) == 1 || rest[1] == "list" {
 				ids, err := m.Store.List()
 				if err != nil {
@@ -460,7 +503,8 @@ func textSteps(out io.Writer) func(string, string) {
 		var steps []tools.Step
 		if json.Unmarshal([]byte(s), &steps) == nil {
 			for i, step := range steps {
-				fmt.Fprintf(out, "%d. [%s] %s\n", i+1, step.Status, step.Title)
+				mark := map[string]string{"done": "x", "in_progress": ">", "pending": " ", "skipped": "-", "failed": "!"}[step.Status]
+				fmt.Fprintf(out, "%d. [%s] [%s] %s\n", i+1, mark, step.Status, step.Title)
 			}
 		}
 	}
@@ -502,6 +546,13 @@ func (e *Engine) records(id, role string, out io.Writer) {
 	}
 	for _, s := range steps {
 		if s.Role == role {
+			if role == "file_change" {
+				var c struct{ Path, Diff string }
+				if json.Unmarshal(s.Content, &c) == nil {
+					fmt.Fprintln(out, security.Redact(c.Path), c.Diff)
+					continue
+				}
+			}
 			fmt.Fprintln(out, security.Redact(string(s.Content)))
 		}
 	}
@@ -514,6 +565,7 @@ func (e *Engine) usage(ids []string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(sum)
 }
 func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Writer) error {
+	defer func() { e.Manager.CancelTree(id) }()
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 16<<20)
 	e.Ask = func(msg string) (string, error) {
@@ -531,10 +583,26 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		if err != nil {
 			return err
 		}
+		if strings.HasPrefix(line, "!") {
+			result, err := e.terminalTool(ctx, id, "run_command", tools.Args{CommandLine: strings.TrimSpace(line[1:]), Sync: true})
+			if result.Text != "" {
+				fmt.Fprintln(out, security.Redact(result.Text))
+			}
+			if err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+			}
+			continue
+		}
 		cmd, arg, _ := strings.Cut(line, " ")
+		if handled, localErr := e.local(ctx, &id, cmd, strings.TrimSpace(arg), out); handled {
+			if localErr != nil {
+				fmt.Fprintln(out, security.Redact(localErr.Error()))
+			}
+			continue
+		}
 		switch cmd {
 		case "/changelog":
-			fmt.Fprintln(out, version.Version+" adds Anthropic cache breakpoints, load_tools, --all-tools, --max-tokens and bounded continuation. Use /usage for local token totals.")
+			fmt.Fprintln(out, version.Version+" adds session artifacts, atomic edits, layered compaction, /rewind and /cost. Use /usage for local token totals.")
 		case "/agents":
 			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
 				return err
@@ -596,6 +664,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				continue
 			}
 			e.Auth, e.Client, e.Model = auth, auth.client(), auth.Model
+			e.configureWindow()
 			if err = auth.status(out); err != nil {
 				return err
 			}
@@ -639,11 +708,8 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			}
 		case "":
 		default:
-			answer, err := e.Run(ctx, id, line, textSteps(out))
-			if err != nil {
+			if err := e.streamTurn(ctx, id, line, out); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
-			} else {
-				fmt.Fprintln(out, answer)
 			}
 		}
 	}
@@ -671,6 +737,10 @@ func (e *Engine) swarmCommand(ctx context.Context, id, arg string, out io.Writer
 		arg = string(raw)
 	}
 	r := e.runtime(id)
+	if _, err := e.restore(id, r); err != nil {
+		return err
+	}
+	r.Ask = e.Ask
 	e.bindAgents(r)
 	plan := harness.PlanExecute{Planning: e.Mode == "plan"}
 	r.Authorize = func(name string, a tools.Args) error {

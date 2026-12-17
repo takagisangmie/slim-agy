@@ -153,3 +153,10 @@ func (m *CascadeManager) RevertToStep(id string, index int) error {
 	}
 	return m.Store.Replace(id, steps[:index+1])
 }
+
+func (m *CascadeManager) Busy(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.get(id)
+	return s.busy || s.pending != 0
+}

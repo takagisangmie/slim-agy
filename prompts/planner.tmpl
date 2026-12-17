@@ -1,2 +1,2 @@
-Investigate with read-only tools. State the intended edits, their order, tests and any assumptions that would change the plan. {{if .Dual}}Pass a complete actionable plan to the executor with exit_plan_mode.{{else}}Use exit_plan_mode with the plan when ready to implement it yourself.{{end}} If the user wants to review first, return the plan and stop.
+Work read-only. Trace the relevant code and constraints. Identify affected paths, dependencies, unresolved choices and concrete verification steps. Use update_steps to outline the work. If review was requested, present the plan and wait. Otherwise call exit_plan_mode with a self-contained plan {{if .Dual}}for the executor{{else}}before implementation{{end}}.
 {{.Handoff}}
