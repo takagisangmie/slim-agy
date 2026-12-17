@@ -204,6 +204,12 @@ func (e *Engine) restore(id string, r *tools.Runtime) ([]provider.Message, error
 	var messages []provider.Message
 	for _, step := range steps {
 		switch step.Role {
+		case "tool_groups":
+			if r != nil {
+				if err = json.Unmarshal(step.Content, &r.ToolGroups); err != nil {
+					return nil, err
+				}
+			}
 		case "steps":
 			if r != nil {
 				if err = json.Unmarshal(step.Content, &r.Steps); err != nil {
@@ -248,7 +254,7 @@ func (e *Engine) compact(ctx context.Context, id string) error {
 		}
 	}
 	c, err := harness.Checkpoint(steps, func(prompt string) (string, error) {
-		v, err := e.Client.Generate(ctx, provider.Request{Model: e.Model, Messages: []provider.Message{provider.User(prompt)}}, nil)
+		v, err := e.Client.Generate(ctx, provider.Request{Model: e.Model, MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
 		}
@@ -302,7 +308,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	reg := r.Registry()
 	h := hooks.Hooks{Events: cfg.Hooks}
 	h.Prompt = func(c context.Context, p, input string) (string, error) {
-		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, System: p, Messages: []provider.Message{provider.User(input)}}, nil)
+		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, System: p, MaxTokens: cfg.MaxOutputTokens, Messages: []provider.Message{provider.User(input)}}, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
 		}
@@ -320,6 +326,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	history, err := e.restore(id, r)
 	if err != nil {
 		return "", err
+	}
+	if e.AllTools {
+		r.EnableAllGroups()
 	}
 	if len(history) == 0 {
 		if err = h.Run(ctx, "SessionStart", id); err != nil {
@@ -382,7 +391,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		if err != nil {
 			return provider.Response{}, err
 		}
-		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: reg.Schemas(plan.Planning, r.Remote)}
+		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: r.Schemas(reg, plan.Planning)}
 		if model.Effort != "" && model.Effort != "none" {
 			req.OutputConfig = map[string]string{"effort": model.Effort}
 		}

@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.32-slim.2`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
+**`slim-agy` (`1.5.32-slim.3`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.2`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.2`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.1`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.3`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.3`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.2`).
 
 ---
 
@@ -14,12 +14,12 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.5.32-slim.1`) |
+| Platform | CPU | Release Asset | Size (`v1.5.32-slim.3`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.64 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.66 MiB |
 | macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.60 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.25 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.06 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.27 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.08 MiB |
 | Linux | ARM64 | `slim-agy-linux-arm64` | 8.38 MiB |
 
 ### macOS and Linux
@@ -80,7 +80,22 @@ Interactive commands include `/login`, `/logout`, `/config`, `/skills`, `/swarm`
 
 Cascade stores session events in a local JSONL write-ahead log and supports checkpoints and forks. Use `--output-format stream-json` for event streams or `--json-schema` for structured responses. The CLI also supports hooks, HTTP MCP servers, and ACP over standard input and output.
 
-## Changes in this release
+## Request size and output limits
+
+Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,492 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 57.1%. Actual token counts depend on the model.
+
+The agent can call `load_tools` with `{"groups":["swarm","ask_question"]}`. Available groups are `plan`, `subagent`, `swarm`, `mcp`, `ask_question`, `memory`, `remote`, and `extras`. The last group includes scheduling, transcript search, and review tools. Use `all` to load every available group. Branch workspaces use the existing subagent tools. Loaded groups append in a fixed order and persist when you resume the conversation. `--all-tools` advertises all available tools for the current run. Plan mode advertises only read-only planning tools. Existing permission, administrator, and adapter checks still apply.
+
+Anthropic Messages requests mark up to three locations with `cache_control: {"type":"ephemeral"}`. The markers go on the system text, the last tool, and the last eligible block of the newest user message. The latter two markers move as the request grows. Signed thinking blocks and stored history stay unchanged. The OpenAI adapter keeps its Chat Completions format.
+
+Set the output limit with `--max-tokens`, `AGY_MAX_TOKENS`, or `max_output_tokens` in `--settings`, in that order of precedence. Both Anthropic and OpenAI-compatible requests default to 32,768 output tokens per generation. Context compaction reserves space for the configured output limit. If the model reaches it without a complete tool batch, the client makes at most two continuation requests. A partial tool call invalidates the whole batch. Continued text and token counts are combined on success. Further truncation produces an error.
+
+```sh
+slim-agy --max-tokens 8192 -p "Review the tests"
+slim-agy --all-tools
+```
+
+## Session and workspace behavior
 
 - Background commands append new UTF-8 output to `.agy-output/<task-id>.txt`. Status checks reuse the file and return a byte offset for long output. Write failures trigger exponential backoff from 100 ms to 30 seconds, with one final write attempt at exit.
 - ACP includes the command catalog in `_meta.commands` during initialization and sends `available_commands_update` when a client creates or restores a session. `/usage` estimates context at four serialized message bytes per token and reports input, output, and total tokens locally. It counts repeated session links and inherited usage records once. `/skills` lists skills locally. `/compact` calls the model to summarize the session.
@@ -144,5 +159,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.1` tracks upstream `1.5.32`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.3` tracks upstream `1.5.32`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

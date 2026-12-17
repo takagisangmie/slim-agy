@@ -197,6 +197,9 @@ func (m *Machine) Advance(ctx context.Context, history []provider.Message) (fina
 		if e != nil {
 			return "", e
 		}
+		if res.Truncated() {
+			return "", errors.New("max_tokens truncated the model response before a complete tool call")
+		}
 		if e = m.Hooks.Run(ctx, "PostInvocation", res); e != nil {
 			return "", e
 		}

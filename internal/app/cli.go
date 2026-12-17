@@ -20,11 +20,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type Options struct {
+	AllTools                                                                    bool
+	MaxTokens                                                                   int
 	APIKey, BaseURL, Provider                                                   string
 	Global                                                                      bool
 	Print, Sandbox, Skip, Continue, Help, Version                               bool
@@ -53,6 +56,15 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	for _, k := range []string{"p", "print", "prompt"} {
 		fs.BoolVar(&o.Print, k, false, "print one result for a prompt or stdin")
 	}
+	fs.BoolVar(&o.AllTools, "all-tools", false, "advertise all available tools")
+	fs.Func("max-tokens", fmt.Sprintf("positive output token limit (AGY_MAX_TOKENS, default %d)", provider.DefaultMaxTokens), func(s string) error {
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			return errors.New("expected a positive integer")
+		}
+		o.MaxTokens = n
+		return nil
+	})
 	fs.BoolVar(&o.Help, "help", false, "show help")
 	fs.BoolVar(&o.Version, "version", false, "show version")
 	fs.StringVar(&o.Input, "input-format", "text", "text or stream-json")
@@ -220,6 +232,10 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if err = decodeSettings([]byte(raw), &e.Config); err != nil {
 			return err
 		}
+	}
+	e.Config.MaxOutputTokens, err = provider.ResolveMaxTokens(o.MaxTokens, e.Config.MaxOutputTokens)
+	if err != nil {
+		return err
 	}
 	if !admin.feature("hooks") {
 		e.Config.Hooks = nil
@@ -518,7 +534,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		cmd, arg, _ := strings.Cut(line, " ")
 		switch cmd {
 		case "/changelog":
-			fmt.Fprintln(out, version.Version+" adds incremental task logs, ACP /usage, local admin policies, --add-dir deduplication and clearer sign-in errors.")
+			fmt.Fprintln(out, version.Version+" adds Anthropic cache breakpoints, load_tools, --all-tools, --max-tokens and bounded continuation. Use /usage for local token totals.")
 		case "/agents":
 			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
 				return err

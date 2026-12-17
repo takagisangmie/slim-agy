@@ -16,6 +16,8 @@ import (
 )
 
 type Args struct {
+	Group              string
+	Groups             []string
 	Model, Fork, Title string
 	Steps              []Step
 	Questions          []Question
@@ -58,6 +60,7 @@ func Decode(input json.RawMessage) (Args, error) {
 }
 
 type Runtime struct {
+	ToolGroups               []string
 	Enabled                  func(string) bool
 	Model                    string
 	Steps                    []Step
@@ -143,6 +146,7 @@ func sorted(reg Registry) []string {
 }
 
 var specs = map[string]string{
+	"load_tools":            "groups!:a|Enable groups for this session: plan, subagent (branch workspaces), swarm, mcp, ask_question, memory, remote, extras (schedule, transcript, review), all.",
 	"read_file":             "Path! StartLine:i EndLine:i ByteOffset:i|Read an inclusive line range. Resume within that range with ByteOffset.",
 	"write_file":            "Path! Content! Overwrite:b Append:b ArtifactMetadata:o|Create a file. Select Overwrite or Append for existing files. Metadata supports Summary, UserFacing and RequestFeedback.",
 	"edit_file":             "Path! Target Replacement AllowMultiple:b Edits:h ArtifactMetadata:o|Replace exact original text atomically. Use Edits for multiple disjoint changes.",
@@ -186,9 +190,12 @@ var specs = map[string]string{
 }
 
 func (reg Registry) Schemas(planning bool, remote map[string]string) []provider.Tool {
+	return (&Runtime{ToolGroups: groupOrder, Remote: remote}).Schemas(reg, planning)
+}
+func (reg Registry) schemas(names []string, planning bool, remote map[string]string) []provider.Tool {
 	var out []provider.Tool
-	for _, n := range sorted(reg) {
-		if planning && !PlanSafe(n) {
+	for _, n := range names {
+		if reg[n] == nil || planning && !PlanSafe(n) {
 			continue
 		}
 		switch n {
@@ -229,7 +236,7 @@ func (reg Registry) Schemas(planning bool, remote map[string]string) []provider.
 }
 func PlanSafe(n string) bool {
 	switch n {
-	case "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
+	case "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
 		return true
 	}
 	return false
@@ -257,6 +264,8 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 		return Result{}, e
 	}
 	switch name {
+	case "load_tools":
+		return r.loadTools(a)
 	case "read_file", "write_file", "edit_file", "computer_sandbox_read", "list_directory":
 		return r.file(name, a)
 	case "search_files", "search_transcript":

@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.2`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据；本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.3`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.2`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.2`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.1`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.3`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.3`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.2`）。
 
 ---
 
@@ -14,12 +14,12 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.1`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.3`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.64 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.66 MiB |
 | macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.60 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.25 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.06 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.27 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.08 MiB |
 | Linux | ARM64 | `slim-agy-linux-arm64` | 8.38 MiB |
 
 ### macOS 与 Linux
@@ -80,7 +80,22 @@ slim-agy
 
 Cascade 以 JSONL 格式在本地记录预写日志，支持检查点和会话分叉。可用 `--output-format stream-json` 输出事件流，或用 `--json-schema` 约束响应结构。程序还支持钩子、基于 HTTP 的 MCP 服务和通过标准输入输出通信的 ACP。
 
-## 本版变化
+## 请求体积与输出上限
+
+普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,492 字节**，比原先的 8,148 字节减少 57.1%。实际词元数量取决于模型。
+
+代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `plan`、`subagent`、`swarm`、`mcp`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
+
+Anthropic Messages 请求最多标记三个 `cache_control: {"type":"ephemeral"}` 断点，分别位于系统文本、最后一个工具和最新用户消息中最后一个符合条件的内容块。后两个断点随请求增长而移动。带签名的思考块和已保存的历史保持不变。OpenAI 适配器继续使用原有的 Chat Completions 格式。
+
+Anthropic 和 OpenAI 兼容协议每次生成的输出上限均默认为 32,768 个词元。压缩上下文时会按配置的输出上限预留空间。可按优先级依次通过 `--max-tokens`、`AGY_MAX_TOKENS` 或 `--settings` 中的 `max_output_tokens` 设置。触及上限且没有完整的工具调用批次时，客户端最多自动续写两次。任意一个工具的参数被截断时，整批工具都不会执行。续写成功后合并文本和用量，超过次数仍被截断则明确报错。
+
+```sh
+slim-agy --max-tokens 8192 -p "检查测试"
+slim-agy --all-tools
+```
+
+## 会话与工作区行为
 
 - 后台命令将新增的 UTF-8 内容追加到 `.agy-output/<任务编号>.txt`。查询状态时复用同一文件，大段输出可按字节偏移继续读取。写入失败后，重试间隔从 100 毫秒逐次翻倍，最长 30 秒。任务退出时再尝试写入一次。
 - ACP 在初始化结果的 `_meta.commands` 中提供命令目录，并在新建或恢复会话时发送 `available_commands_update`。`/usage` 无需调用模型，按当前会话消息序列化后的每四个字节估算一个词元，并分别汇总输入、输出和总用量，重复引用与分叉复制的记录只计一次。`/skills` 在本地列出技能，`/compact` 调用模型生成摘要。
@@ -144,5 +159,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.1` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.3` 对应上游 `1.5.32`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

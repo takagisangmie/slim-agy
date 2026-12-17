@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenAISSEToolRoundTrip(t *testing.T) {
+	t.Setenv("AGY_MAX_TOKENS", "")
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/prefix/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer mock" || r.Header.Get("x-api-key") != "" {
@@ -34,14 +35,19 @@ func TestOpenAISSEToolRoundTrip(t *testing.T) {
 					Parameters map[string]any
 				}
 			}
-			Effort string `json:"reasoning_effort"`
-			Stream bool
+			MaxTokens int             `json:"max_tokens"`
+			Effort    string          `json:"reasoning_effort"`
+			Cache     json.RawMessage `json:"cache_control"`
+			Stream    bool
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 			return
 		}
-		if !body.Stream || len(body.Tools) != 1 || body.Tools[0].Function.Name != "read_file" || body.Tools[0].Function.Parameters["type"] != "object" || body.Effort != "high" || len(body.Messages) < 2 || body.Messages[0].Role != "system" || body.Messages[1].Content != "go" {
+		if body.MaxTokens != 32768 {
+			t.Errorf("unexpected OpenAI max_tokens %d", body.MaxTokens)
+		}
+		if body.Cache != nil || !body.Stream || len(body.Tools) != 1 || body.Tools[0].Function.Name != "read_file" || body.Tools[0].Function.Parameters["type"] != "object" || body.Effort != "high" || len(body.Messages) < 2 || body.Messages[0].Role != "system" || body.Messages[1].Content != "go" {
 			t.Error("missing request fields")
 		}
 		if n.Add(1) == 1 {

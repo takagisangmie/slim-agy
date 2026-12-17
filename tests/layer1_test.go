@@ -64,12 +64,12 @@ func execute(t *testing.T, r *tools.Runtime, n string, v any) tools.Result {
 	must(t, e)
 	return result
 }
-func TestMatrix51(t *testing.T) {
+func TestMatrix52(t *testing.T) {
 	r := runtimeAt(t)
 	reg := r.Registry()
-	check(t, len(reg) == 40, len(reg))
+	check(t, len(reg) == 41, len(reg))
 	parallel := strings.Fields("read_file run_command search_web list_resources read_resource search_marketplace update_focus")
-	serial := strings.Fields("ask_custom_permission ask_question call_mcp_tool computer_sandbox_read define_subagent desktop edit_file enter_plan_mode exit_plan_mode finish generate_image invoke_subagent list_directory list_plugin_accounts manage_subagents manage_task memory_delete memory_read memory_search memory_write post_message read_board run_workflow schedule search_files search_transcript send_message submit_verdict swarm swarm_wait update_steps webview_browser write_file")
+	serial := strings.Fields("ask_custom_permission ask_question call_mcp_tool computer_sandbox_read define_subagent desktop edit_file enter_plan_mode exit_plan_mode finish generate_image invoke_subagent list_directory list_plugin_accounts load_tools manage_subagents manage_task memory_delete memory_read memory_search memory_write post_message read_board run_workflow schedule search_files search_transcript send_message submit_verdict swarm swarm_wait update_steps webview_browser write_file")
 	for _, n := range append(parallel, serial...) {
 		v := reg[n]
 		_, declared := v.(tools.ConcurrencyDeclarer)
@@ -86,7 +86,7 @@ func TestMatrix51(t *testing.T) {
 				declared++
 			}
 		}
-		check(t, len(matrix) == 51 && declared == 14 && count == map[string]int{"read_file": 14, "edit_file": 8}[name], len(matrix), declared, count)
+		check(t, len(matrix) == 52 && declared == 14 && count == map[string]int{"read_file": 14, "edit_file": 8}[name], len(matrix), declared, count)
 	}
 	check(t, !tools.Concurrent(tools.Wrap(nil)), "nil delegate")
 }
@@ -349,7 +349,11 @@ func TestStoreRecovery(t *testing.T) {
 	}
 }
 func TestCompaction(t *testing.T) {
-	check(t, harness.DefaultReserve == 16384 && harness.MaxTokenLimit(128000, 0, 0) == 88000 && harness.MaxTokenLimit(128000, 0, 999999) == 111616 && harness.MaxTokenLimit(10000, 0, 0) == 0, "budget")
+	check(t, harness.DefaultReserve == 32768, "default output reserve")
+	check(t, harness.MaxTokenLimit(128000, 0, 0) == 88000, "default compaction threshold")
+	check(t, harness.MaxTokenLimit(128000, 0, 999999) == 95232, "reserve output before compaction")
+	check(t, harness.MaxTokenLimit(128000, 8192, 999999) == 119808, "explicit output reserve")
+	check(t, harness.MaxTokenLimit(10000, 0, 0) == 0, "small window")
 	tries := 0
 	c, e := harness.Checkpoint([]cascade.Step{{Index: 3, Role: "user", Content: json.RawMessage(`"request"`)}}, func(prompt string) (string, error) {
 		tries++

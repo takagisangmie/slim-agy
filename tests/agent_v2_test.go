@@ -196,7 +196,7 @@ func TestSwarmCLIUsageAndModel(t *testing.T) {
 		}
 	})
 	s := runCLI(t, t.TempDir(), srv.URL, "start\n/usage\n/swarm\n/agents\n/changelog\n/exit\n")
-	check(t, calls.Load() == 7 && workers.Load() == 2 && strings.Contains(s, `"input_tokens":49`) && strings.Contains(s, `"output_tokens":21`) && strings.Contains(s, `"model":"changed"`) && strings.Contains(s, "1.5.32-slim.2") && strings.Contains(s, "/usage"), s, calls.Load())
+	check(t, calls.Load() == 7 && workers.Load() == 2 && strings.Contains(s, `"input_tokens":49`) && strings.Contains(s, `"output_tokens":21`) && strings.Contains(s, `"model":"changed"`) && strings.Contains(s, "1.5.32-slim.3") && strings.Contains(s, "/usage"), s, calls.Load())
 }
 
 func TestSwarmLiveModelAndKill(t *testing.T) {

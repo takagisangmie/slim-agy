@@ -9,11 +9,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
+type cacheControl struct {
+	Type string `json:"type"`
+}
+
 type Block struct {
+	// Only set on the request-local copy, never decoded from a model response.
+	cache     *cacheControl
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`
 	ID        string          `json:"id,omitempty"`
@@ -28,27 +37,32 @@ type Block struct {
 }
 
 func (b Block) MarshalJSON() ([]byte, error) {
-	type plain Block
+	type fields Block
+	type plain struct {
+		fields
+		Cache *cacheControl `json:"cache_control,omitempty"`
+	}
+	p := plain{fields(b), b.cache}
 	// The field belonging to a block's type must survive replay even when empty.
 	if b.Type == "thinking" && b.Thinking == "" {
 		return json.Marshal(struct {
 			plain
 			Thinking string `json:"thinking"`
-		}{plain(b), ""})
+		}{p, ""})
 	}
 	if b.Type == "text" && b.Text == "" {
 		return json.Marshal(struct {
 			plain
 			Text string `json:"text"`
-		}{plain(b), ""})
+		}{p, ""})
 	}
 	if b.Type == "tool_result" && b.Content == "" {
 		return json.Marshal(struct {
 			plain
 			Content string `json:"content"`
-		}{plain(b), ""})
+		}{p, ""})
 	}
-	return json.Marshal(plain(b))
+	return json.Marshal(p)
 }
 
 type Message struct {
@@ -72,6 +86,78 @@ type Request struct {
 	Stream       bool              `json:"stream"`
 	OutputConfig map[string]string `json:"output_config,omitempty"`
 }
+
+// MarshalJSON emits the native Messages wire format. The OpenAI adapter
+// constructs its own payload and never sees these request-only markers.
+func (r Request) MarshalJSON() ([]byte, error) {
+	type request Request
+	type wireTool struct {
+		Tool
+		Cache *cacheControl `json:"cache_control,omitempty"`
+	}
+	payload := struct {
+		request
+		System []Block    `json:"system,omitempty"`
+		Tools  []wireTool `json:"tools,omitempty"`
+	}{request: request(r)}
+	marker := &cacheControl{Type: "ephemeral"}
+	if r.System != "" {
+		payload.System = []Block{{Type: "text", Text: r.System, cache: marker}}
+	}
+	if len(r.Tools) > 0 {
+		payload.Tools = make([]wireTool, len(r.Tools))
+		for i, t := range r.Tools {
+			payload.Tools[i].Tool = t
+		}
+		payload.Tools[len(r.Tools)-1].Cache = marker
+	}
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		msg := r.Messages[i]
+		if msg.Role != "user" {
+			continue
+		}
+		for j := len(msg.Content) - 1; j >= 0; j-- {
+			if kind := msg.Content[j].Type; kind == "thinking" || kind == "redacted_thinking" {
+				continue
+			}
+			payload.Messages = slices.Clone(r.Messages)
+			payload.Messages[i].Content = slices.Clone(msg.Content)
+			payload.Messages[i].Content[j].cache = marker
+			break
+		}
+		break
+	}
+	return json.Marshal(payload)
+}
+
+// Accept both legacy string prompts and the block array emitted above.
+// Decoding drops cache metadata so replay always computes fresh breakpoints.
+func (r *Request) UnmarshalJSON(data []byte) error {
+	type request Request
+	var raw struct {
+		request
+		System json.RawMessage `json:"system"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if len(raw.System) > 0 {
+		if raw.System[0] == '[' {
+			var blocks []Block
+			if err := json.Unmarshal(raw.System, &blocks); err != nil {
+				return err
+			}
+			for _, b := range blocks {
+				raw.request.System += b.Text
+			}
+		} else if err := json.Unmarshal(raw.System, &raw.request.System); err != nil {
+			return err
+		}
+	}
+	*r = Request(raw.request)
+	return nil
+}
+
 type Usage struct {
 	Input  int `json:"input_tokens"`
 	Output int `json:"output_tokens"`
@@ -114,17 +200,99 @@ func (e apiError) Error() string {
 
 var invalid = errors.New("invalid or incomplete model output")
 
+const DefaultMaxTokens = 32768
+const maxContinuations = 2
+
+// ResolveMaxTokens keeps the context reserve, native and OpenAI requests in sync.
+func ResolveMaxTokens(explicit, configured int) (int, error) {
+	if explicit != 0 {
+		if explicit < 0 {
+			return 0, errors.New("max_tokens must be positive")
+		}
+		return explicit, nil
+	}
+	if raw := os.Getenv("AGY_MAX_TOKENS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return 0, errors.New("AGY_MAX_TOKENS must be a positive integer")
+		}
+		return n, nil
+	}
+	if configured < 0 {
+		return 0, errors.New("max_output_tokens must be positive")
+	}
+	if configured > 0 {
+		return configured, nil
+	}
+	return DefaultMaxTokens, nil
+}
+
+// A complete tool batch can still be dispatched at the token boundary.
+// One incomplete argument invalidates the entire batch to avoid partial effects.
+func (r Response) Truncated() bool {
+	if r.Stop != "max_tokens" {
+		return false
+	}
+	found := false
+	for _, b := range r.Content {
+		if b.Type != "tool_use" {
+			continue
+		}
+		input := bytes.TrimSpace(b.Input)
+		if b.Name == "" || b.ID == "" || len(input) == 0 || input[0] != '{' || !json.Valid(input) {
+			return true
+		}
+		found = true
+	}
+	return !found
+}
+
 func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Response, error) {
 	if r.Model == "" || c.BaseURL == "" {
 		return Response{}, errors.New("model and API base URL required")
 	}
-	if r.MaxTokens == 0 {
-		r.MaxTokens = 16384
+	limit, err := ResolveMaxTokens(r.MaxTokens, 0)
+	if err != nil {
+		return Response{}, err
 	}
+	r.MaxTokens = limit
 	r.Stream = true
 	api, out := c.API.Retries, c.Output.Retries
+	var prior Usage
+	var prefix []Block
+	continuations := 0
 	for {
 		res, e := c.generate(ctx, r, delta)
+		if res.Stop == "max_tokens" && (e != nil || res.Truncated()) {
+			if ctx.Err() != nil {
+				return Response{}, ctx.Err()
+			}
+			if continuations >= maxContinuations {
+				return Response{}, fmt.Errorf("max_tokens reached after %d continuations. Increase --max-tokens or request a smaller change", maxContinuations)
+			}
+			continuations++
+			prior.Input += res.Usage.Input
+			prior.Output += res.Usage.Output
+			// The continuation is private to this request. Never replay partial JSON
+			// or run any sibling tools from a truncated batch.
+			var fragment []Block
+			instruction := "Continue exactly where the previous answer stopped. Do not repeat it. Keep the remaining answer short."
+			for _, b := range res.Content {
+				if b.Type == "tool_use" {
+					instruction = "The previous tool input exceeded max_tokens. No tools ran. Retry with a smaller complete tool call and valid JSON."
+				}
+				if b.Type == "text" && b.Text != "" {
+					fragment = append(fragment, b)
+				}
+			}
+			r.Messages = slices.Clip(r.Messages)
+			if len(fragment) > 0 {
+				prefix = append(prefix, fragment...)
+				r.Messages = append(r.Messages, Message{Role: "assistant", Content: fragment})
+			}
+			r.Messages = append(r.Messages, User(instruction))
+			continue
+		}
 		if e == nil && len(res.Content) > 0 {
 			valid := true
 			hasOutput := false
@@ -137,6 +305,11 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 				}
 			}
 			if valid && hasOutput {
+				if len(prefix) > 0 {
+					res.Content = append(prefix, res.Content...)
+				}
+				res.Usage.Input += prior.Input
+				res.Usage.Output += prior.Output
 				return res, nil
 			}
 		}
@@ -242,6 +415,8 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 		} `json:"delta"`
 	}
 	parts := map[int]*strings.Builder{}
+	// An unclosed tool can still have a placeholder input of {}.
+	openTools := map[int]bool{}
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(nil, 16<<20)
 	for sc.Scan() {
@@ -251,6 +426,9 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 		}
 		line = strings.TrimSpace(line)
 		if line == "[DONE]" {
+			if len(parts) > 0 || len(openTools) > 0 {
+				return res, invalid
+			}
 			return res, nil
 		}
 		var ev event
@@ -269,6 +447,9 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 				res.Content = append(res.Content, Block{})
 			}
 			res.Content[i] = ev.Block
+			if ev.Block.Type == "tool_use" {
+				openTools[i] = true
+			}
 			if delta != nil && ev.Block.Text != "" {
 				delta(ev.Block.Text)
 			}
@@ -291,6 +472,7 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 				parts[i].WriteString(ev.Delta.JSON)
 			}
 		case "content_block_stop":
+			delete(openTools, i)
 			if parts[i] != nil {
 				res.Content[i].Input = json.RawMessage(parts[i].String())
 				delete(parts, i)
@@ -299,7 +481,7 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 			res.Stop = ev.Delta.Stop
 			res.Usage.Output = ev.Usage.Output
 		case "message_stop":
-			if len(parts) > 0 {
+			if len(parts) > 0 || len(openTools) > 0 {
 				return res, invalid
 			}
 			return res, nil

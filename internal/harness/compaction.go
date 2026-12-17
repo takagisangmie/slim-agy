@@ -2,12 +2,13 @@ package harness
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/provider"
 	"encoding/json"
 	"errors"
 	"strings"
 )
 
-const DefaultReserve = 16384
+const DefaultReserve = provider.DefaultMaxTokens
 
 func MaxTokenLimit(w, r, l int) int {
 	if r <= 0 {
