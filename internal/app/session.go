@@ -1,23 +1,23 @@
 package app
 
 import (
+	"agy/internal/acp"
 	"agy/internal/cascade"
 	"agy/internal/harness"
 	"agy/internal/hooks"
 	"agy/internal/provider"
 	"agy/internal/security"
-
 	"agy/internal/tools"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"strings"
 	"sync"
 )
 
 type Settings struct {
+	MCPServers                                                                                      servers
 	Python                                                                                          string
 	PlannerModel, PlannerEffort, SystemPrompt, Goal                                                 string
 	MaxGeneratorInvocations, MaxNestingDepth, LiveWorkerCap, Window, MaxTokenLimit, MaxOutputTokens int
@@ -33,6 +33,7 @@ func decodeSettings(b []byte, cfg *Settings) error {
 		return err
 	}
 	normalized := map[string]json.RawMessage{}
+	local := servers{}
 	for k, v := range fields {
 		key := strings.ReplaceAll(k, "_", "")
 		if strings.EqualFold(key, "permissions") {
@@ -46,13 +47,41 @@ func decodeSettings(b []byte, cfg *Settings) error {
 			}
 			v, _ = json.Marshal(fixed)
 		}
+		if strings.EqualFold(key, "remote") {
+			var list servers
+			if err := json.Unmarshal(v, &list); err != nil {
+				return err
+			}
+			d := map[string]string{}
+			for k, c := range list {
+				if c.Command != "" {
+					local[k] = c
+				} else {
+					d[k] = c.URL
+				}
+			}
+			v, _ = json.Marshal(d)
+		}
 		normalized[key] = v
 	}
 	raw, err := json.Marshal(normalized)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(raw, cfg)
+	if err := json.Unmarshal(raw, cfg); err != nil {
+		return err
+	}
+	if len(local) > 0 {
+		if cfg.MCPServers == nil {
+			cfg.MCPServers = servers{}
+		}
+		for k, v := range local {
+			if _, exists := cfg.MCPServers[k]; !exists {
+				cfg.MCPServers[k] = v
+			}
+		}
+	}
+	return nil
 }
 
 type Engine struct {
@@ -104,7 +133,7 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		return adminDenied(name)
 	}
 	switch name {
-	case "call_mcp_tool", "read_resource", "list_resources":
+	case "list_mcp_tools", "call_mcp_tool", "read_resource", "list_resources":
 		if !e.Admin.server(a.Server) {
 			return adminDenied("MCP server")
 		}
@@ -151,7 +180,7 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 	case "computer_sandbox_read":
 		res.Action = "read_file"
 	case "read_file", "write_file", "edit_file", "list_directory", "search_files", "memory_write", "memory_delete":
-	case "call_mcp_tool", "desktop", "generate_image", "webview_browser", "read_resource", "list_resources", "search_web", "search_marketplace":
+	case "list_mcp_tools", "call_mcp_tool", "desktop", "generate_image", "webview_browser", "read_resource", "list_resources", "search_web", "search_marketplace":
 		res.Target = e.Config.Remote[name]
 		if a.Server != "" {
 			res.Target = e.Config.Remote[a.Server]
@@ -159,6 +188,8 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		if a.URL != "" && security.InternalURL(a.URL) {
 			return errors.New("internal URL denied")
 		}
+	case "read_url":
+		res.Target = a.URL
 	case "manage_task":
 		if a.Action != "send_input" {
 			return nil
@@ -172,6 +203,19 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		fallback = security.Allow
 	}
 	decision := e.Grants.DecideWithFallback(res, fallback)
+	if strings.HasPrefix(res.Target, "stdio:") && a.Server != "" {
+		cfg := e.Config.MCPServers[a.Server]
+		if cfg.Command == "" {
+			return errors.New("unknown MCP command")
+		}
+		line := strings.Join(append([]string{cfg.Command}, cfg.Args...), " ")
+		decision = min(decision, e.Grants.DecideWithFallback(security.Resource{Action: "command", Target: line}, security.Allow))
+		if e.Mode == "auto" || e.Sandbox {
+			manual = true
+			decision = min(decision, e.Grants.DecideWithFallback(security.Resource{Action: "unsandboxed", Target: line}, security.Allow))
+		}
+		res.Target += " " + cfg.Command + fmt.Sprintf(" (%d arguments)", len(cfg.Args))
+	}
 	if name == "grep_search" || name == "read_artifact" || name == "write_artifact" {
 		decision = min(decision, e.Grants.DecideWithFallback(security.Resource{Action: name, Target: a.Path}, security.Allow))
 	}
@@ -268,6 +312,12 @@ func (e *Engine) restore(id string, r *tools.Runtime) ([]provider.Message, error
 	}
 	return messages, nil
 }
+func outputConfig(effort string) map[string]string {
+	if effort == "" || effort == "none" {
+		return nil
+	}
+	return map[string]string{"effort": effort}
+}
 func (e *Engine) compact(ctx context.Context, id string) error {
 	steps, err := e.Manager.Store.Load(id)
 	if err != nil {
@@ -280,7 +330,7 @@ func (e *Engine) compact(ctx context.Context, id string) error {
 		}
 	}
 	c, err := harness.Checkpoint(steps, func(prompt string) (string, error) {
-		req := provider.Request{Model: e.Model, MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}
+		req := provider.Request{Model: e.Model, OutputConfig: outputConfig(e.Effort), MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}
 		v, err := e.Client.Generate(ctx, req, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
@@ -299,6 +349,11 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		return "", err
 	}
 	defer release()
+	defer func() {
+		if ctx.Err() != nil {
+			r.CloseMCP()
+		}
+	}()
 	cfg := e.Config
 	execModel := harness.Model{ID: e.Model, Effort: e.Effort}
 	planner := execModel
@@ -336,7 +391,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	reg := r.Registry()
 	h := hooks.Hooks{Events: cfg.Hooks}
 	h.Prompt = func(c context.Context, p, input string) (string, error) {
-		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, System: p, MaxTokens: cfg.MaxOutputTokens, Messages: []provider.Message{provider.User(input)}}, nil)
+		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, OutputConfig: outputConfig(e.Effort), System: p, MaxTokens: cfg.MaxOutputTokens, Messages: []provider.Message{provider.User(input)}}, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
 		}
@@ -355,8 +410,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	if err != nil {
 		return "", err
 	}
+	var images []provider.Block
 	if parentID == "" && strings.Contains(prompt, "@") {
-		prompt, err = expandReferences(ctx, r, prompt)
+		prompt, images, err = expandReferences(ctx, r, prompt)
 		if err != nil {
 			return "", err
 		}
@@ -398,7 +454,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	if err = r.Record("user", prompt); err != nil {
 		return "", err
 	}
-	history = append(history, provider.User(prompt))
+	msg := provider.User(prompt)
+	msg.Content = append(msg.Content, images...)
+	history = append(history, msg)
 	overrides := cfg.SystemPrompt
 	if r.Permissions != nil {
 		overrides += "\n" + r.Permissions.SystemPrompt
@@ -413,6 +471,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 			e.Log(string(event.Status) + " " + event.Name + " " + event.Text)
 		}
 		if emit != nil && event.Name != "" {
+			if status := map[harness.CortexStepStatus]string{harness.RUNNING: "in_progress", harness.DONE: "completed", harness.ERROR: "failed"}[event.Status]; status != "" && acp.Tool(parent, event.ID, event.Name, status, event.Text) {
+				return
+			}
 			if event.Status == harness.RUNNING {
 				emit("tool", event.Name)
 			} else if event.Status == harness.ERROR || event.Status == harness.DONE {
@@ -430,9 +491,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 			return provider.Response{}, err
 		}
 		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: r.Schemas(reg, plan.Planning)}
-		if model.Effort != "" && model.Effort != "none" {
-			req.OutputConfig = map[string]string{"effort": model.Effort}
-		}
+		req.OutputConfig = outputConfig(model.Effort)
 		var delta func(string)
 		if emit != nil {
 			var flush func()
@@ -441,6 +500,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		}
 		res, err := e.Client.Generate(c, req, delta)
 		if err == nil {
+			acp.Usage(parent, res.Usage)
 			err = r.Record("usage", res.Usage)
 		}
 		return res, err
@@ -464,6 +524,7 @@ func (e *Engine) bindAgents(r *tools.Runtime) {
 	e.Admin.apply(r, cfg)
 	r.Delegate = func(c context.Context, childID, dir, task string, d tools.Definition) (string, error) {
 		child := tools.New(e.Manager, childID, r.State, []string{dir})
+		defer child.CloseMCP()
 		child.Team = r.Team
 		if r.Sensitivity.Sensitive() {
 			child.Sensitivity.ObserveSensitive()

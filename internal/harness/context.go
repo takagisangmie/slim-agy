@@ -71,7 +71,41 @@ func HardFit(req provider.Request, window int, format string) (provider.Request,
 	if budget <= 0 {
 		return req, errors.New("context window leaves no input budget. Reduce --max-tokens")
 	}
-	size := func() (int, error) { b, err := req.Payload(format); return len(b), err }
+	// Images consume vision tokens, not one token per base64 byte. Reserve
+	// 4096 tokens per image and retain the exact byte budget for all text.
+	size := func() (int, error) {
+		view := req
+		extra := 0
+		for i, m := range req.Messages {
+			copied := false
+			for k, b := range m.Content {
+				if b.Source == nil && b.Image == nil {
+					continue
+				}
+				if extra == 0 {
+					view.Messages = slices.Clone(req.Messages)
+				}
+				if !copied {
+					copied = true
+					view.Messages[i].Content = slices.Clone(m.Content)
+				}
+				short := func(s *provider.ImageSource) *provider.ImageSource {
+					if s == nil {
+						return nil
+					}
+					extra += 4096
+					src := *s
+					src.Data = ""
+					return &src
+				}
+				b.Image = short(b.Image)
+				b.Source = short(b.Source)
+				view.Messages[i].Content[k] = b
+			}
+		}
+		b, err := view.Payload(format)
+		return len(b) + extra, err
+	}
 	n, err := size()
 	if err != nil || n <= budget {
 		return req, err

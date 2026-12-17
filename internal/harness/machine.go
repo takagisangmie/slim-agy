@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -30,6 +31,7 @@ const (
 
 type Event struct {
 	Status CortexStepStatus `json:"status"`
+	ID     string           `json:"id,omitempty"`
 	Name   string           `json:"name,omitempty"`
 	Text   string           `json:"text,omitempty"`
 }
@@ -77,12 +79,16 @@ type Machine struct {
 	mu         sync.Mutex
 }
 
-func (m *Machine) event(s CortexStepStatus, n, t string) {
+func (m *Machine) event(s CortexStepStatus, n, t string, ids ...string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Status = s
 	if m.Emit != nil {
-		m.Emit(Event{s, n, t})
+		ev := Event{Status: s, Name: n, Text: t}
+		if len(ids) > 0 {
+			ev.ID = ids[0]
+		}
+		m.Emit(ev)
 	}
 }
 func (m *Machine) save(role string, v any) error {
@@ -102,7 +108,7 @@ func (m *Machine) startConcurrentSiblings(ctx context.Context, calls []provider.
 		}
 		m.event(PENDING, call.Name, "")
 		go func(k int) {
-			m.event(RUNNING, call.Name, "")
+			m.event(RUNNING, call.Name, "", call.ID)
 			var result tools.Result
 			e := m.Hooks.Run(ctx, "PreToolUse", call)
 			if e == nil {
@@ -149,7 +155,10 @@ func (m *Machine) advanceToolDispatch(ctx context.Context, calls []provider.Bloc
 			}
 			v = security.Redact(v)
 			replies[c.index] = provider.Block{Type: "tool_result", ToolUseID: call.ID, Content: v, IsError: c.err != nil}
-			m.event(status, call.Name, tools.Preview(v))
+			if c.err == nil {
+				replies[c.index].Image = c.result.Image
+			}
+			m.event(status, call.Name, tools.Preview(v), call.ID)
 		}
 		if ctx.Err() != nil {
 			return nil, "", false, ctx.Err()
@@ -238,9 +247,23 @@ func (m *Machine) Advance(ctx context.Context, history []provider.Message) (fina
 		}
 		replies, answer, stop, e := m.advanceToolDispatch(ctx, calls)
 		if e != nil {
+			if ctx.Err() != nil {
+				cancelled := make([]provider.Block, len(calls))
+				for k, call := range calls {
+					cancelled[k] = provider.Block{Type: "tool_result", ToolUseID: call.ID, Content: "interrupted; verify side effects before retrying", IsError: true}
+				}
+				if saveErr := m.save("tool", cancelled); saveErr != nil {
+					return "", saveErr
+				}
+			}
 			return "", e
 		}
-		if e = m.save("tool", replies); e != nil {
+		// Keep binary payloads out of the event store and transcript search.
+		saved := slices.Clone(replies)
+		for k := range saved {
+			saved[k].Image = nil
+		}
+		if e = m.save("tool", saved); e != nil {
 			return "", e
 		}
 		history = append(history, provider.Message{Role: "user", Content: replies})

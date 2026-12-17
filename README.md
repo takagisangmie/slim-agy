@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.32-slim.4`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
+**`slim-agy` (`1.5.32-slim.5`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.4`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.4`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.3`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.5`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.5`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.4`).
 
 ---
 
@@ -14,13 +14,13 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.5.32-slim.4`) |
+| Platform | CPU | Release Asset | Size (`v1.5.32-slim.5`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.76 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.70 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.37 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.18 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.50 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.95 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.87 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.57 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.37 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.69 MiB |
 
 ### macOS and Linux
 
@@ -78,13 +78,45 @@ Use `--provider anthropic` for Anthropic Messages or `--provider openai` for Cha
 
 Interactive commands include `/login`, `/logout`, `/config`, `/skills`, `/swarm`, `/agents`, `/usage`, and `/changelog`. The agent discovers skills in `.agents/skills`, `.agent/skills`, `.agy/skills`, and `~/.agents/skills`. It can report progress with `update_steps`, collect choices through `ask_question`, and use `swarm` to divide tasks, fork conversations, or switch models.
 
-Cascade stores session events in a local JSONL write-ahead log and supports checkpoints and forks. Use `--output-format stream-json` for event streams or `--json-schema` for structured responses. The CLI also supports hooks, HTTP MCP servers, and ACP over standard input and output.
+Cascade stores session events in a local JSONL write-ahead log and supports checkpoints and forks. Use `--output-format stream-json` for event streams or `--json-schema` for structured responses. The CLI also supports hooks, stdio and HTTP MCP servers, and ACP over standard input and output.
+
+## MCP servers, images and web pages
+
+```sh
+slim-agy mcp add docs -- node ./server.js --stdio
+slim-agy mcp add index https://example.org/mcp
+slim-agy mcp list
+slim-agy mcp remove docs
+```
+
+You can omit `--` before a local executable. The CLI saves entries in `.agy-clone/mcp.json`. Use a workspace `.mcp.json` or `--settings` to configure environment variables. For duplicate server names, `--settings` takes priority, followed by CLI entries and then the project file.
+
+```json
+{
+  "mcpServers": {
+    "docs": { "command": "node", "args": ["./server.js"], "env": { "LANG": "en_US.UTF-8" } },
+    "index": { "url": "https://example.org/mcp" }
+  }
+}
+```
+
+Review project commands and their arguments before granting access. Local servers run as your user, with standard credential variables filtered and explicit `env` values added. The client starts a process on first approved use and reuses it within the session. It tries newline-delimited JSON-RPC first and can retry initialization with `Content-Length` framing. Select `"framing":"ndjson"` for a slow-starting line server or `"framing":"content-length"` for a header-only server. Calls time out after 60 seconds. Timeout and session shutdown close the process tree. The `mcp` group provides `list_plugin_accounts`, `list_mcp_tools`, `call_mcp_tool`, `list_resources` and `read_resource`.
+
+Use `@screenshot.png` or `read_file` with a vision model. PNG, JPEG, GIF and WebP files must match their extensions and fit within 5 MiB each. Anthropic receives native images. Chat Completions receives image data URLs in user messages after any paired tool replies. The client reserves 4,096 context tokens per image as an estimate. Only a text label enters the session log. Attach the file again to include the original pixels in a later turn.
+
+Load `web` for `read_url`. It reads public HTTP(S) text, strips scripts and styles from HTML and returns up to 46,080 bytes. Each redirect is checked against permission and network rules. All resolved addresses must be public, and the client connects directly to a validated address. Private hosts and metadata services remain blocked even with `read_url(*)` permission.
+
+## Reasoning and terminal controls
+
+Use `--effort low`, `medium`, `high` or `max` to set Anthropic `output_config.effort` or OpenAI `reasoning_effort`. The default omits the field. ACP reports tool call IDs, progress and token usage including cache reads. `session/cancel` interrupts the current turn, and the session can accept another prompt.
+
+In the REPL, press Ctrl+C during generation or a running command to return to the prompt. A color terminal highlights tool titles, step status and unified changes in `/diff`. Set `NO_COLOR` for plain text. Redirected output and JSON modes disable styling. File changes retain a summary when the current file no longer matches its checkpoint or a detailed diff is unavailable.
 
 ## Request size and output limits
 
-Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,737 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 54.1%. Actual token counts depend on the model.
+Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,745 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 54.0%. Actual token counts depend on the model.
 
-The agent can call `load_tools` with `{"groups":["swarm","ask_question"]}`. Available groups are `search`, `artifacts`, `plan`, `subagent`, `swarm`, `mcp`, `ask_question`, `memory`, `remote`, and `extras`. The last group includes scheduling, transcript search, and review tools. Use `all` to load every available group. Branch workspaces use the existing subagent tools. Loaded groups append in a fixed order and persist when you resume the conversation. `--all-tools` advertises all available tools for the current run. Plan mode advertises only read-only planning tools. Existing permission, administrator, and adapter checks still apply.
+The agent can call `load_tools` with `{"groups":["swarm","ask_question"]}`. Available groups are `search`, `artifacts`, `plan`, `subagent`, `swarm`, `mcp`, `web`, `ask_question`, `memory`, `remote`, and `extras`. The last group includes scheduling, transcript search, and review tools. Use `all` to load every available group. Branch workspaces use the existing subagent tools. Loaded groups append in a fixed order and persist when you resume the conversation. `--all-tools` advertises all available tools for the current run. Plan mode advertises only read-only planning tools. Existing permission, administrator, and adapter checks still apply.
 
 Anthropic Messages requests mark up to three locations with `cache_control: {"type":"ephemeral"}`. The markers go on the system text, the last tool, and the last eligible block of the newest user message. The latter two markers move as the request grows. Signed thinking blocks and stored history stay unchanged. The OpenAI adapter keeps its Chat Completions format.
 
@@ -192,5 +224,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.4` tracks upstream `1.5.32`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.5` tracks upstream `1.5.32`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

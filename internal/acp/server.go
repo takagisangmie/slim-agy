@@ -2,6 +2,7 @@ package acp
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/version"
 	"bufio"
@@ -20,7 +21,46 @@ type Command struct {
 	Run         func(context.Context, string) (string, error) `json:"-"`
 }
 
+type progressKey struct{}
+type progress struct {
+	tool  func(string, string, string, string)
+	usage provider.Usage
+}
+
+func Tool(ctx context.Context, id, name, status, text string) bool {
+	p, ok := ctx.Value(progressKey{}).(*progress)
+	if ok {
+		p.tool(id, name, status, text)
+	}
+	return ok
+}
+func Usage(ctx context.Context, u provider.Usage) {
+	if p, ok := ctx.Value(progressKey{}).(*progress); ok {
+		p.usage.Input += u.Input
+		p.usage.Output += u.Output
+		p.usage.CacheRead += u.CacheRead
+	}
+}
+func toolKind(name string) string {
+	switch name {
+	case "read_file", "read_artifact", "read_resource", "list_directory":
+		return "read"
+	case "write_file", "edit_file", "write_artifact":
+		return "edit"
+	case "run_command", "run_workflow":
+		return "execute"
+	case "read_url":
+		return "fetch"
+	case "grep_search", "search_files", "search_web":
+		return "search"
+	default:
+		return "other"
+	}
+}
+
 type Server struct {
+	Tools    []string
+	Cancel   func(string)
 	Commands []Command
 	Manager  *cascade.CascadeManager
 	Run      func(context.Context, string, string, func(string, string)) (string, error)
@@ -64,6 +104,8 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 16<<20)
 	known := map[string]bool{}
+	var activeMu sync.Mutex
+	active := map[string]context.CancelFunc{}
 	for sc.Scan() {
 		var q request
 		if json.Unmarshal(sc.Bytes(), &q) != nil {
@@ -77,7 +119,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		id := q.Params.SessionID
 		switch q.Method {
 		case "initialize":
-			ok(q.ID, obj{"_meta": obj{"commands": catalog}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
+			ok(q.ID, obj{"_meta": obj{"commands": catalog, "tools": s.Tools}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "promptCapabilities": obj{"image": false}, "mcpCapabilities": obj{"http": false, "sse": false}, "_meta": obj{"toolCalls": true, "usage": true}, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
 		case "initialized", "notifications/initialized":
 		case "session/new":
 			id = cascade.ID()
@@ -100,8 +142,22 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			known[id] = true
 			ok(q.ID, obj{"sessionId": id})
 			announce(id)
-		case "session/cancel":
+		case "session/cancel", "cancel":
+			if !known[id] {
+				if q.ID != nil {
+					fail(q.ID, -32602, "unknown session")
+				}
+				continue
+			}
+			activeMu.Lock()
+			if cancel := active[id]; cancel != nil {
+				cancel()
+			}
 			s.Manager.CancelTree(id)
+			activeMu.Unlock()
+			if s.Cancel != nil {
+				s.Cancel(id)
+			}
 			ok(q.ID, obj{})
 		case "session/prompt":
 			if !known[id] {
@@ -123,7 +179,19 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				fail(q.ID, -32602, "empty prompt")
 				continue
 			}
+			// Register cancellation before launching the prompt goroutine. An
+			// immediate cancel must work even before AcquireExecution starts.
+			activeMu.Lock()
+			if active[id] != nil {
+				activeMu.Unlock()
+				fail(q.ID, -32000, "session is busy")
+				continue
+			}
+			turn, cancel := context.WithCancel(ctx)
+			active[id] = cancel
+			activeMu.Unlock()
 			wg.Go(func() {
+				defer cancel()
 				sent := false
 				emit := func(kind, text string) {
 					var update obj
@@ -155,8 +223,19 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 					}
 					write(obj{"jsonrpc": "2.0", "method": "session/update", "params": obj{"sessionId": id, "update": security.RedactACP(update)}})
 				}
-				result, e := s.prompt(ctx, id, prompt, emit)
-				if errors.Is(e, context.Canceled) {
+				p := &progress{tool: func(callID, name, status, text string) {
+					update := obj{"sessionUpdate": "tool_call", "toolCallId": callID, "status": status, "title": name, "kind": toolKind(name)}
+					if status != "in_progress" {
+						update["sessionUpdate"] = "tool_call_update"
+						update["content"] = []any{obj{"type": "content", "content": obj{"type": "text", "text": text}}}
+					}
+					write(obj{"jsonrpc": "2.0", "method": "session/update", "params": obj{"sessionId": id, "update": security.RedactACP(update)}})
+				}}
+				result, e := s.prompt(context.WithValue(turn, progressKey{}, p), id, prompt, emit)
+				activeMu.Lock()
+				delete(active, id)
+				activeMu.Unlock()
+				if turn.Err() != nil || errors.Is(e, context.Canceled) {
 					ok(q.ID, obj{"stopReason": "cancelled"})
 					return
 				}
@@ -167,7 +246,9 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				if !sent {
 					emit("text", result)
 				}
-				ok(q.ID, obj{"stopReason": "end_turn"})
+				u := p.usage
+				usage := obj{"inputTokens": u.Input, "outputTokens": u.Output, "cachedReadTokens": u.CacheRead, "totalTokens": u.Input + u.Output + u.CacheRead, "cache_read_input_tokens": u.CacheRead}
+				ok(q.ID, obj{"stopReason": "end_turn", "usage": usage})
 			})
 		default:
 			fail(q.ID, -32601, "method not found")

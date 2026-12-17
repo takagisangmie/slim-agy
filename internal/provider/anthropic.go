@@ -20,7 +20,16 @@ type cacheControl struct {
 	Type string `json:"type"`
 }
 
+type ImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
 type Block struct {
+	Source *ImageSource `json:"source,omitempty"`
+	Image  *ImageSource `json:"-"` // nested image on a tool_result
+
 	// Only set on the request-local copy, never decoded from a model response.
 	cache     *cacheControl
 	Type      string          `json:"type"`
@@ -56,6 +65,12 @@ func (b Block) MarshalJSON() ([]byte, error) {
 			Text string `json:"text"`
 		}{p, ""})
 	}
+	if b.Type == "tool_result" && b.Image != nil {
+		return json.Marshal(struct {
+			plain
+			Content []Block `json:"content"`
+		}{p, []Block{{Type: "text", Text: b.Content}, {Type: "image", Source: b.Image}}})
+	}
 	if b.Type == "tool_result" && b.Content == "" {
 		return json.Marshal(struct {
 			plain
@@ -63,6 +78,37 @@ func (b Block) MarshalJSON() ([]byte, error) {
 		}{p, ""})
 	}
 	return json.Marshal(p)
+}
+
+func (b *Block) UnmarshalJSON(raw []byte) error {
+	type fields Block
+	var v struct {
+		fields
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	*b = Block(v.fields)
+	if len(v.Content) == 0 {
+		return nil
+	}
+	if v.Content[0] != '[' {
+		return json.Unmarshal(v.Content, &b.Content)
+	}
+	var parts []Block
+	if err := json.Unmarshal(v.Content, &parts); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		switch part.Type {
+		case "text":
+			b.Content += part.Text
+		case "image":
+			b.Image = part.Source
+		}
+	}
+	return nil
 }
 
 type Message struct {

@@ -36,7 +36,7 @@ func (d Definition) Allows(name string) bool {
 		return d.EnableWriteTools
 	case "define_subagent", "invoke_subagent", "manage_subagents", "swarm", "send_message", "swarm_wait", "post_message":
 		return d.EnableSubagentTools
-	case "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+	case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 		return d.EnableMCPTools
 	}
 	return true

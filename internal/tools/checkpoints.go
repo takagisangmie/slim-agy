@@ -3,6 +3,8 @@ package tools
 import (
 	"agy/internal/cascade"
 	"agy/internal/security"
+	"agy/internal/security/sensitivity"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Store preimages privately, never in a model prompt or transcript.
@@ -322,4 +325,80 @@ func (r *Runtime) CopyArtifacts(dst *Runtime) error {
 		}
 	}
 	return nil
+}
+
+// Render on demand from verified pre/post images. No source lines are added
+// to the conversation log. Older or externally modified files keep summaries.
+func (r *Runtime) UnifiedDiff(record json.RawMessage) string {
+	var c change
+	if json.Unmarshal(record, &c) != nil || c.Session != r.ID || c.Artifact || sensitivity.IsSensitive(c.Path) {
+		return ""
+	}
+	path, err := security.Resolve(r.Roots, c.Path, false)
+	if err != nil {
+		return ""
+	}
+	read := func(p string) (image, error) {
+		if st, e := os.Lstat(p); e != nil || st.Size() > 1<<20 {
+			return image{}, errors.New("diff unavailable")
+		}
+		return readImage(p)
+	}
+	next, err := read(path)
+	if err != nil || next.digest() != c.After {
+		return ""
+	}
+	var prev image
+	if c.Before != "absent" {
+		p, err := r.snapshot(c.Snapshot)
+		if err != nil {
+			return ""
+		}
+		prev, err = read(p)
+		if err != nil || prev.digest() != c.Before {
+			return ""
+		}
+	}
+	for _, b := range [][]byte{prev.data, next.data} {
+		if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
+			return ""
+		}
+	}
+	split := func(b []byte) []string {
+		if len(b) == 0 {
+			return nil
+		}
+		lines := strings.SplitAfter(string(b), "\n")
+		if lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		return lines
+	}
+	a, b := split(prev.data), split(next.data)
+	start := 0
+	for start < len(a) && start < len(b) && a[start] == b[start] {
+		start++
+	}
+	for len(a) > start && len(b) > start && a[len(a)-1] == b[len(b)-1] {
+		a = a[:len(a)-1]
+		b = b[:len(b)-1]
+	}
+	if len(a) == start && len(b) == start {
+		return ""
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "--- a/%s\n+++ b/%s\n@@ -%d,%d +%d,%d @@\n", c.Path, c.Path, min(start+1, len(a)), len(a)-start, min(start+1, len(b)), len(b)-start)
+	for i, lines := range [][]string{a[start:], b[start:]} {
+		for _, line := range lines {
+			if out.Len()+len(line) > ReadLimit {
+				return out.String() + "[diff truncated]"
+			}
+			out.WriteByte("-+"[i])
+			out.WriteString(line)
+			if !strings.HasSuffix(line, "\n") {
+				out.WriteString("\n\\ No newline at end of file\n")
+			}
+		}
+	}
+	return out.String()
 }

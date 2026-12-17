@@ -2,6 +2,7 @@ package tools
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/mcp"
 	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/security/sensitivity"
@@ -88,8 +89,10 @@ type Runtime struct {
 	Ask                      func(string) (string, error)
 	Remote                   map[string]string
 	// An optional subset of Remote used only by MCP calls and server listings.
-	MCPServers map[string]string
-	Proxy      *security.Proxy
+	MCPServers   map[string]string
+	LocalServers map[string]mcp.Config
+	clients      clients
+	Proxy        *security.Proxy
 }
 
 func New(m *cascade.CascadeManager, id, state string, roots []string) *Runtime {
@@ -152,8 +155,8 @@ func sorted(reg Registry) []string {
 }
 
 var specs = map[string]string{
-	"load_tools":            "groups!:a|Enable groups for this session: search, artifacts, plan, subagent (branch workspaces), swarm, mcp, ask_question, memory, remote, extras (schedule, transcript, review), all.",
-	"read_file":             "Path! StartLine:i EndLine:i ByteOffset:i|Read an inclusive line range. Resume within that range with ByteOffset.",
+	"load_tools":            "groups!:a|Enable groups for this session: search, artifacts, plan, subagent (branch workspaces), swarm, mcp, web, ask_question, memory, remote, extras (schedule, transcript, review), all.",
+	"read_file":             "Path! StartLine:i EndLine:i ByteOffset:i|Read text lines or a PNG/JPEG/GIF/WebP image. Resume text with ByteOffset.",
 	"write_file":            "Path! Content! Overwrite:b Append:b ArtifactMetadata:o|Create a file. Select Overwrite or Append for existing files. Metadata supports Summary, UserFacing and RequestFeedback.",
 	"edit_file":             "Path! Target Replacement AllowMultiple:b Edits:h ArtifactMetadata:o|Replace exact original text atomically. Use Edits for multiple disjoint changes.",
 	"list_directory":        "Path!|List names in a directory.",
@@ -187,6 +190,8 @@ var specs = map[string]string{
 	"update_steps":          "steps!:s|Replace the complete session checklist with 1 to 12 steps.",
 	"update_focus":          "Content!|Record current focus.",
 	"submit_verdict":        "Content!|Record review decision.",
+	"read_url":              "URL!|Read public HTTP(S) page text.",
+	"list_mcp_tools":        "Server!|List available MCP tools and input schemas.",
 	"call_mcp_tool":         "Server! Tool! Arguments:o|Call a configured MCP tool.",
 	"list_resources":        "Server!|List MCP resources.",
 	"read_resource":         "Server! URI!|Read an MCP resource.",
@@ -212,7 +217,7 @@ func (reg Registry) schemas(names []string, planning bool, remote map[string]str
 			if remote[n] == "" {
 				continue
 			}
-		case "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+		case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 			if len(remote) == 0 {
 				continue
 			}
@@ -245,7 +250,7 @@ func (reg Registry) schemas(names []string, planning bool, remote map[string]str
 }
 func PlanSafe(n string) bool {
 	switch n {
-	case "grep_search", "read_artifact", "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
+	case "read_url", "list_mcp_tools", "grep_search", "read_artifact", "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
 		return true
 	}
 	return false
@@ -305,6 +310,8 @@ func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (
 		return text("<redacted> sensitive file"), nil
 	}
 	switch name {
+	case "read_url":
+		return r.readURL(ctx, a.URL)
 	case "load_tools":
 		return r.loadTools(a)
 	case "read_artifact", "write_artifact":
@@ -412,14 +419,20 @@ func (r *Runtime) mcpServers() map[string]string {
 func (r *Runtime) remote(ctx context.Context, name string, a Args, v json.RawMessage) (Result, error) {
 	endpoint := r.Remote[name]
 	body := string(v)
-	if method := map[string]string{"list_resources": "resources/list", "read_resource": "resources/read", "call_mcp_tool": "tools/call"}[name]; method != "" {
+	if method := map[string]string{"list_mcp_tools": "tools/list", "list_resources": "resources/list", "read_resource": "resources/read", "call_mcp_tool": "tools/call"}[name]; method != "" {
 		endpoint = r.mcpServers()[a.Server]
 		params := map[string]any{}
 		if name == "call_mcp_tool" {
 			params["name"] = a.Tool
+			if a.Arguments == nil {
+				a.Arguments = map[string]any{}
+			}
 			params["arguments"] = a.Arguments
 		} else if name == "read_resource" {
 			params["uri"] = a.URI
+		}
+		if strings.HasPrefix(endpoint, "stdio:") {
+			return r.stdio(ctx, a.Server, method, params)
 		}
 		body = encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params, "id": cascade.ID()})
 	}

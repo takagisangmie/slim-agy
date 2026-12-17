@@ -110,12 +110,14 @@ func (p adminSettings) tool(name string) bool {
 		return p.agentsEnabled()
 	case "swarm", "swarm_wait", "send_message", "post_message", "read_board":
 		return p.agentsEnabled() && permitted(p.Agents.AllowSwarm) && permitted(p.Agents.SwarmEnabled) && !p.Agents.DisableSwarm && p.feature("swarm")
-	case "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+	case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 		return p.mcpEnabled() && (p.MCP.AllowedServers == nil || len(p.MCP.AllowedServers) > 0)
 	case "read_artifact", "write_artifact":
 		return p.feature("artifacts")
 	case "grep_search":
 		return p.feature("search_files")
+	case "read_url":
+		return p.feature("web")
 	case "run_command":
 		return p.feature("shell")
 	case "run_workflow":
@@ -130,6 +132,7 @@ func (p adminSettings) apply(r *tools.Runtime, config Settings) {
 	r.MaxDepth = p.depth(config.MaxNestingDepth)
 	// Keep direct adapters (e.g. search_web) independent of the MCP allowlist.
 	r.Remote = config.Remote
+	r.LocalServers = config.MCPServers
 	r.MCPServers = nil
 	if p.MCP.AllowedServers != nil || !p.mcpEnabled() {
 		r.MCPServers = make(map[string]string)
@@ -142,7 +145,7 @@ func (p adminSettings) apply(r *tools.Runtime, config Settings) {
 	r.Enabled = func(name string) bool {
 		if r.MCPServers != nil && len(r.MCPServers) == 0 {
 			switch name {
-			case "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+			case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 				return false
 			}
 		}

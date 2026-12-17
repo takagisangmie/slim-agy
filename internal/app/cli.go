@@ -16,8 +16,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
+
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -97,6 +98,10 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	var flags, rest []string
 	for i := 0; i < len(args); i++ {
 		s := args[i]
+		if len(rest) >= 4 && rest[0] == "mcp" && rest[1] == "add" {
+			rest = append(rest, args[i:]...)
+			break
+		}
 		if s == "--" {
 			rest = append(rest, args[i+1:]...)
 			break
@@ -241,19 +246,11 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		e.Config.Hooks = nil
 	}
 	mcpFile := filepath.Join(state, "mcp.json")
-	if e.Config.Remote == nil {
-		e.Config.Remote = map[string]string{}
-	}
-	if b, err := os.ReadFile(mcpFile); err == nil {
-		if err = json.Unmarshal(b, &e.Config.Remote); err != nil {
-			return err
-		}
-		if e.Config.Remote == nil {
-			return errors.New("invalid MCP configuration")
-		}
-	} else if !os.IsNotExist(err) {
+	saved, err := e.Config.loadServers(root, mcpFile)
+	if err != nil {
 		return err
 	}
+	defer e.closeServers()
 	if err = e.setup(); err != nil {
 		return err
 	}
@@ -265,8 +262,13 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		defer f.Close()
 		e.Log = func(s string) { fmt.Fprintln(f, security.Redact(s)) }
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	if o.Print || o.Input == "stream-json" || len(rest) > 0 && rest[0] != "resume" {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+	}
+	out, restoreTerminal := outputTerminal(out, o.Output)
+	defer restoreTerminal()
 	if len(rest) > 0 && (rest[0] == "resume" || rest[0] == "fork") && (!o.Print || args[0] == rest[0]) {
 		action := rest[0]
 		rest = rest[1:]
@@ -316,7 +318,13 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			if !admin.feature("acp") {
 				return adminDenied("acp")
 			}
-			srv := acp.Server{Manager: m, Run: e.Run, Commands: e.acpCommands()}
+			r := tools.New(m, cascade.ID(), state, e.Roots)
+			admin.apply(r, e.Config)
+			var names []string
+			for _, t := range r.Registry().Schemas(e.Mode == "plan", r.Remote) {
+				names = append(names, t.Name)
+			}
+			srv := acp.Server{Manager: m, Run: e.Run, Commands: e.acpCommands(), Tools: names, Cancel: func(id string) { e.runtime(id).CloseMCP() }}
 			return srv.Serve(ctx, in, out)
 		case "conversations", "sessions":
 			if len(rest) == 1 || rest[1] == "list" {
@@ -353,34 +361,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 			return err
 		case "mcp":
-			if !admin.mcpEnabled() {
-				return adminDenied("MCP")
-			}
-			if len(rest) >= 3 && !admin.server(rest[2]) {
-				return adminDenied("MCP server")
-			}
-			if len(rest) == 1 || rest[1] == "list" {
-				for k, v := range e.Config.Remote {
-					if !admin.server(k) {
-						continue
-					}
-					fmt.Fprintln(out, k, security.Redact(v))
-				}
-				return nil
-			}
-			if rest[1] == "add" && len(rest) == 4 {
-				u, err := url.Parse(rest[3])
-				if err != nil || u.Host == "" || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
-					return errors.New("expected HTTP(S) endpoint without credentials")
-				}
-				e.Config.Remote[rest[2]] = rest[3]
-			} else if rest[1] == "remove" && len(rest) == 3 {
-				delete(e.Config.Remote, rest[2])
-			} else {
-				return errors.New("expected mcp add NAME URL or remove NAME")
-			}
-			b, _ := json.Marshal(e.Config.Remote)
-			return cascade.Atomic(mcpFile, b)
+			return e.manageServers(rest[1:], saved, mcpFile, out)
 		case "models":
 			fmt.Fprintln(out, security.MaskSecrets(e.Model))
 			if e.Config.PlannerModel != "" && e.Config.PlannerModel != e.Model {
@@ -443,7 +424,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 			if o.Output == "stream-json" {
 				emit = func(kind, s string) {
-					event := object{"type": kind, "content": security.MaskSecrets(s), "session_id": id}
+					event := object{"type": kind, "content": plain(security.MaskSecrets(s)), "session_id": id}
 					if kind == "steps" {
 						event["steps"] = json.RawMessage(s)
 					}
@@ -458,7 +439,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				_, err = fmt.Fprintln(out, answer)
 				return err
 			}
-			result := object{"type": "result", "result": answer, "session_id": id}
+			result := object{"type": "result", "result": plain(answer), "session_id": id}
 			if e.Schema != "" {
 				result["structured_output"] = json.RawMessage(answer)
 			}
@@ -503,6 +484,12 @@ func textSteps(out io.Writer) func(string, string) {
 		var steps []tools.Step
 		if json.Unmarshal([]byte(s), &steps) == nil {
 			for i, step := range steps {
+				if colored(out) {
+					icon := map[string]string{"done": "✔", "in_progress": "▶", "pending": "○", "skipped": "–", "failed": "✖"}[step.Status]
+					style := map[string]string{"done": "32", "in_progress": "36", "pending": "37", "skipped": "90", "failed": "31"}[step.Status]
+					fmt.Fprintf(out, "%d. %s %s\n", i+1, paint(out, style, icon), plain(step.Title))
+					continue
+				}
 				mark := map[string]string{"done": "x", "in_progress": ">", "pending": " ", "skipped": "-", "failed": "!"}[step.Status]
 				fmt.Fprintf(out, "%d. [%s] [%s] %s\n", i+1, mark, step.Status, step.Title)
 			}
@@ -549,7 +536,12 @@ func (e *Engine) records(id, role string, out io.Writer) {
 			if role == "file_change" {
 				var c struct{ Path, Diff string }
 				if json.Unmarshal(s.Content, &c) == nil {
-					fmt.Fprintln(out, security.Redact(c.Path), c.Diff)
+					fmt.Fprintln(out, security.Redact(c.Path), plain(c.Diff))
+					if e.Admin.tool("read_file") && e.Grants.Decide(security.Resource{Action: "read_file", Target: c.Path}) == security.Allow {
+						if diff := e.runtime(id).UnifiedDiff(s.Content); diff != "" {
+							renderDiff(out, security.Redact(diff))
+						}
+					}
 					continue
 				}
 			}
@@ -566,6 +558,9 @@ func (e *Engine) usage(ids []string, out io.Writer) error {
 }
 func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Writer) error {
 	defer func() { e.Manager.CancelTree(id) }()
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 16<<20)
 	e.Ask = func(msg string) (string, error) {
@@ -576,15 +571,28 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		return strings.TrimSpace(sc.Text()), nil
 	}
 	for {
-		line, err := e.Ask("agy> ")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		line, err := e.Ask(paint(out, "1;36", "agy> "))
 		if err == io.EOF {
 			return sc.Err()
 		}
 		if err != nil {
 			return err
 		}
+		// An interrupt while editing the prompt must not cancel the next request.
+		select {
+		case <-interrupt:
+		default:
+		}
 		if strings.HasPrefix(line, "!") {
-			result, err := e.terminalTool(ctx, id, "run_command", tools.Args{CommandLine: strings.TrimSpace(line[1:]), Sync: true})
+			var result tools.Result
+			err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error {
+				var runErr error
+				result, runErr = e.terminalTool(turn, id, "run_command", tools.Args{CommandLine: strings.TrimSpace(line[1:]), Sync: true})
+				return runErr
+			})
 			if result.Text != "" {
 				fmt.Fprintln(out, security.Redact(result.Text))
 			}
@@ -602,7 +610,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		}
 		switch cmd {
 		case "/changelog":
-			fmt.Fprintln(out, version.Version+" adds session artifacts, atomic edits, layered compaction, /rewind and /cost. Use /usage for local token totals.")
+			fmt.Fprintln(out, version.Version+" adds stdio MCP, images, read_url, cancellable turns and terminal colors. Use /usage for local token totals.")
 		case "/agents":
 			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
 				return err
@@ -612,7 +620,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				fmt.Fprintln(out, adminDenied("swarm"))
 				continue
 			}
-			if err = e.swarmCommand(ctx, id, arg, out); err != nil {
+			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.swarmCommand(turn, id, arg, out) }); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 			}
 		case "/skills":
@@ -703,12 +711,12 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			}
 			fmt.Fprintln(out, e.Effort)
 		case "/compact":
-			if err = e.compact(ctx, id); err != nil {
+			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.compact(turn, id) }); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 			}
 		case "":
 		default:
-			if err := e.streamTurn(ctx, id, line, out); err != nil {
+			if err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 			}
 		}

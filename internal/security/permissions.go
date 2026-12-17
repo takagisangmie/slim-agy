@@ -97,7 +97,7 @@ func (r *Resource) Normalize() {
 	}
 }
 func matches(g Grant, r Resource) bool {
-	if g.Action != r.Action {
+	if g.Action != r.Action && !(r.Action == "read_url" && g.Action == "url") {
 		return false
 	}
 	if g.Target == "*" || strings.TrimSpace(g.Target) == strings.TrimSpace(r.Target) {
@@ -151,7 +151,7 @@ func (s *PermissionGrantStore) Decide(r Resource) Access {
 
 // A typed terminal command carries user intent, but explicit policy still wins.
 func (s *PermissionGrantStore) DecideWithFallback(r Resource, fallback Access) Access {
-	if r.Internal || r.OrganizationBlocked || r.DisabledSkill || r.FileBlocked || r.Action == "url" && InternalURL(r.Target) {
+	if r.Internal || r.OrganizationBlocked || r.DisabledSkill || r.FileBlocked || (r.Action == "url" || r.Action == "read_url") && InternalURL(r.Target) {
 		return Deny
 	}
 	r.Normalize()

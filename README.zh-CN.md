@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.4`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.5`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.4`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.4`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.3`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.5`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.5`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.4`）。
 
 ---
 
@@ -14,13 +14,13 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.4`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.5`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.76 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.70 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.37 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.18 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.50 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.95 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.87 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.57 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.37 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.69 MiB |
 
 ### macOS 与 Linux
 
@@ -78,13 +78,45 @@ slim-agy
 
 交互模式支持 `/login`、`/logout`、`/config`、`/skills`、`/swarm`、`/agents`、`/usage` 和 `/changelog`。代理可以从 `.agents/skills`、`.agent/skills`、`.agy/skills` 与 `~/.agents/skills` 发现技能，使用 `update_steps` 更新进度，使用 `ask_question` 请求选择，也可以通过 `swarm` 分派任务、分叉会话和切换模型。
 
-Cascade 以 JSONL 格式在本地记录预写日志，支持检查点和会话分叉。可用 `--output-format stream-json` 输出事件流，或用 `--json-schema` 约束响应结构。程序还支持钩子、基于 HTTP 的 MCP 服务和通过标准输入输出通信的 ACP。
+Cascade 以 JSONL 格式在本地记录预写日志，支持检查点和会话分叉。可用 `--output-format stream-json` 输出事件流，或用 `--json-schema` 约束响应结构。程序还支持钩子、基于标准输入输出或 HTTP 的 MCP 服务和通过标准输入输出通信的 ACP。
+
+## MCP 服务、图片与网页
+
+```sh
+slim-agy mcp add docs -- node ./server.js --stdio
+slim-agy mcp add index https://example.org/mcp
+slim-agy mcp list
+slim-agy mcp remove docs
+```
+
+本地可执行程序前的 `--` 可以省略。命令行添加的服务保存在 `.agy-clone/mcp.json`。项目根目录的 `.mcp.json` 和 `--settings` 都支持设置环境变量。同名配置按 `--settings`、命令行保存的配置、项目配置的顺序取用。
+
+```json
+{
+  "mcpServers": {
+    "docs": { "command": "node", "args": ["./server.js"], "env": { "LANG": "en_US.UTF-8" } },
+    "index": { "url": "https://example.org/mcp" }
+  }
+}
+```
+
+授权前请检查项目中的命令和参数。本地服务以当前用户身份运行，继承经过凭据过滤的环境变量，并加入显式配置的 `env`。客户端在首次获准调用后启动进程，在当前会话内复用。默认先尝试换行分隔的 JSON-RPC，初始化失败时可改用 `Content-Length` 帧头重试。启动较慢的换行服务可指定 `"framing":"ndjson"`，仅支持帧头的服务可指定 `"framing":"content-length"`。单次调用上限为 60 秒，超时或退出会话时回收进程树。`mcp` 工具组提供 `list_plugin_accounts`、`list_mcp_tools`、`call_mcp_tool`、`list_resources` 和 `read_resource`。
+
+使用支持视觉输入的模型时，可通过 `@screenshot.png` 或 `read_file` 附加图片。PNG、JPEG、GIF 和 WebP 的文件头须与扩展名一致，单张不超过 5 MiB。Anthropic 收到原生图片块，OpenAI 兼容接口通过用户消息接收图片数据地址，工具调用会先补齐对应的工具回复。每张图片估算预留 4,096 个上下文词元。会话日志只保留文字标签，后续轮次若需重新分析原图，请再次附加文件。
+
+加载 `web` 组可使用 `read_url` 读取公网 HTTP(S) 网页。它会移除网页脚本和样式，最多返回 46,080 字节。每次重定向都会重新检查权限和网络策略。全部解析地址必须是公网地址，客户端直接连接已验证的地址。即使授予 `read_url(*)` 权限，私网和云元数据地址仍会被拦截。
+
+## 推理强度与终端控制
+
+通过 `--effort` 选择 `low`、`medium`、`high` 或 `max`，对应 Anthropic 的 `output_config.effort` 和 OpenAI 的 `reasoning_effort`。默认省略该字段。ACP 返回工具调用标识、执行进度和包含缓存读取的用量统计。`session/cancel` 会中断当前轮次，会话仍可继续接收新请求。
+
+在交互模式下，模型生成或命令运行期间按 Ctrl+C 可返回提示符。彩色终端会突出显示工具标题、步骤状态和 `/diff` 的统一差异。设置 `NO_COLOR` 可关闭着色，重定向与 JSON 输出会自动关闭着色。当文件已被外部修改或无法安全显示详细差异时，仍保留行数摘要。
 
 ## 请求体积与输出上限
 
-普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,737 字节**，比原先的 8,148 字节减少 54.1%。实际词元数量取决于模型。
+普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,745 字节**，比原先的 8,148 字节减少 54.0%。实际词元数量取决于模型。
 
-代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `search`、`artifacts`、`plan`、`subagent`、`swarm`、`mcp`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
+代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `search`、`artifacts`、`plan`、`subagent`、`swarm`、`mcp`、`web`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
 
 Anthropic Messages 请求最多标记三个 `cache_control: {"type":"ephemeral"}` 断点，分别位于系统文本、最后一个工具和最新用户消息中最后一个符合条件的内容块。后两个断点随请求增长而移动。带签名的思考块和已保存的历史保持不变。OpenAI 适配器继续使用原有的 Chat Completions 格式。
 
@@ -192,5 +224,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.4` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.5` 对应上游 `1.5.32`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

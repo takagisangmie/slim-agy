@@ -3,6 +3,7 @@ package app
 import (
 	"agy/internal/cascade"
 	"agy/internal/harness"
+	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/tools"
 	"context"
@@ -10,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,7 +21,8 @@ import (
 
 var reference = regexp.MustCompile(`(^|[ \t])@(?:"([^"\r\n]+)"|([^ \t\r\n]+))`)
 
-func expandReferences(ctx context.Context, r *tools.Runtime, line string) (string, error) {
+func expandReferences(ctx context.Context, r *tools.Runtime, line string) (string, []provider.Block, error) {
+	var images []provider.Block
 	var err error
 	out := reference.ReplaceAllStringFunc(line, func(token string) string {
 		if err != nil {
@@ -32,9 +36,12 @@ func expandReferences(ctx context.Context, r *tools.Runtime, line string) (strin
 		if err != nil {
 			return token
 		}
+		if result.Image != nil {
+			images = append(images, provider.Block{Type: "image", Source: result.Image})
+		}
 		return fmt.Sprintf("%s<file path=%q>\n%s\n</file>", match[1], path, security.Redact(result.Text))
 	})
-	return out, err
+	return out, images, err
 }
 
 // Terminal commands enter through the same policy and runtime as model tools.
@@ -126,6 +133,7 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		fmt.Fprintf(out, "input=%d cache_read=%d output=%d cache_hit_rate=%.2f%%\n", u.Input, u.CacheRead, u.Output, hit)
 	case "/clear":
 		e.Manager.CancelTree(*id)
+		e.runtime(*id).CloseMCP()
 		*id = cascade.ID()
 		fmt.Fprintln(out, "New session", *id)
 	case "/rewind":
@@ -158,17 +166,17 @@ func (e *Engine) streamTurn(ctx context.Context, id, line string, out io.Writer)
 	emit := func(kind, value string) {
 		switch kind {
 		case "text":
-			fmt.Fprint(out, value)
+			fmt.Fprint(out, plain(value))
 			current.WriteString(value)
 		case "tool":
 			if current.Len() > 0 {
 				fmt.Fprintln(out)
 				current.Reset()
 			}
-			fmt.Fprintln(out, "→", security.Redact(value))
+			fmt.Fprintln(out, paint(out, "1;36", "→ "+security.Redact(value)))
 		case "tool_result":
 			name, _, _ := strings.Cut(value, " ")
-			fmt.Fprintln(out, "←", security.Redact(name))
+			fmt.Fprintln(out, paint(out, "32", "← "+security.Redact(name)))
 		case "steps":
 			progress(kind, value)
 		}
@@ -178,7 +186,84 @@ func (e *Engine) streamTurn(ctx context.Context, id, line string, out io.Writer)
 		fmt.Fprintln(out)
 	}
 	if err == nil && answer != "" && answer != current.String() {
-		fmt.Fprintln(out, answer)
+		fmt.Fprintln(out, plain(answer))
+	}
+	return err
+}
+
+type terminal struct {
+	io.Writer
+	color bool
+}
+
+var escapes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)?`)
+
+func plain(s string) string { return escapes.ReplaceAllString(s, "") }
+func (t terminal) Write(b []byte) (int, error) {
+	if t.color {
+		return t.Writer.Write(b)
+	}
+	_, err := io.WriteString(t.Writer, plain(string(b)))
+	if err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+func colorAllowed(format string, tty bool) bool {
+	_, disabled := os.LookupEnv("NO_COLOR")
+	return tty && format == "text" && !disabled && os.Getenv("TERM") != "dumb"
+}
+func outputTerminal(out io.Writer, format string) (io.Writer, func()) {
+	var enabled bool
+	restore := func() {}
+	if f, ok := out.(*os.File); ok && colorAllowed(format, true) {
+		enabled, restore = enableANSI(f)
+	}
+	return terminal{out, enabled}, restore
+}
+func colored(out io.Writer) bool { t, ok := out.(terminal); return ok && t.color }
+func paint(out io.Writer, style, s string) string {
+	s = plain(s)
+	if !colored(out) {
+		return s
+	}
+	return "\x1b[" + style + "m" + s + "\x1b[0m"
+}
+func renderDiff(out io.Writer, s string) {
+	for line := range strings.SplitSeq(strings.TrimSuffix(s, "\n"), "\n") {
+		style := ""
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			style = "36"
+		case strings.HasPrefix(line, "+"):
+			style = "32"
+		case strings.HasPrefix(line, "-"):
+			style = "31"
+		}
+		if style != "" {
+			line = paint(out, style, line)
+		}
+		fmt.Fprintln(out, line)
+	}
+}
+
+// Interrupt belongs to this turn. The session and the next turn keep their
+// own contexts, even when an in-flight model request or job is interrupted.
+func (e *Engine) runTurn(ctx context.Context, id string, interrupt <-chan os.Signal, run func(context.Context) error) error {
+	turn, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-turn.Done():
+		case <-interrupt:
+			cancel()
+		}
+	}()
+	err := run(turn)
+	if turn.Err() != nil {
+		e.Manager.CancelTree(id)
+		e.runtime(id).CloseMCP()
+		return context.Canceled
 	}
 	return err
 }

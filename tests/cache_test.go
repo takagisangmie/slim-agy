@@ -150,11 +150,11 @@ func TestLazyToolWireBudget(t *testing.T) {
 	first, second, third, fourth := take(), take(), take(), take()
 	core := decode(first)
 	t.Logf("first request: %d tools, %d bytes including cache_control", len(core), len(first.Tools))
-	check(t, first.MaxTokens == provider.DefaultMaxTokens && len(core) <= 14 && len(first.Tools) <= 4500 && bytes.Equal(first.Tools, second.Tools), "first tool budget or stability", len(core), len(first.Tools))
+	check(t, first.MaxTokens == provider.DefaultMaxTokens && len(core) <= 12 && len(first.Tools) <= 4000 && bytes.Equal(first.Tools, second.Tools), "first tool budget or stability", len(core), len(first.Tools))
 	for _, name := range strings.Fields("read_file write_file edit_file search_files list_directory run_command manage_task update_steps finish load_tools") {
 		check(t, contains(core, name), name)
 	}
-	check(t, !contains(core, "swarm") && !contains(core, "ask_question"), "non-core tool sent too early")
+	check(t, !contains(core, "read_url") && !contains(core, "swarm") && !contains(core, "ask_question"), "non-core tool sent too early")
 	expanded := decode(third)
 	assertPrefix(core, expanded)
 	check(t, contains(expanded, "swarm") && contains(expanded, "ask_question"), "activation failed")

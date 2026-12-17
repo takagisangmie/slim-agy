@@ -32,12 +32,34 @@ type chatCall struct {
 	Type     string       `json:"type"`
 	Function chatFunction `json:"function"`
 }
+type imagePart struct {
+	Type     string            `json:"type"`
+	Text     string            `json:"text,omitempty"`
+	ImageURL map[string]string `json:"image_url,omitempty"`
+}
+
+func imageURL(src *ImageSource) imagePart {
+	return imagePart{Type: "image_url", ImageURL: map[string]string{"url": "data:" + src.MediaType + ";base64," + src.Data}}
+}
+
 type chatMessage struct {
-	Role      string     `json:"role"`
-	Content   string     `json:"content"`
-	Reasoning string     `json:"reasoning_content,omitempty"`
-	Calls     []chatCall `json:"tool_calls,omitempty"`
-	CallID    string     `json:"tool_call_id,omitempty"`
+	Parts     []imagePart `json:"-"`
+	Role      string      `json:"role"`
+	Content   string      `json:"content"`
+	Reasoning string      `json:"reasoning_content,omitempty"`
+	Calls     []chatCall  `json:"tool_calls,omitempty"`
+	CallID    string      `json:"tool_call_id,omitempty"`
+}
+
+func (m chatMessage) MarshalJSON() ([]byte, error) {
+	type fields chatMessage
+	if len(m.Parts) == 0 {
+		return json.Marshal(fields(m))
+	}
+	return json.Marshal(struct {
+		fields
+		Content []imagePart `json:"content"`
+	}{fields(m), m.Parts})
 }
 
 func chatRequest(r Request) any {
@@ -47,8 +69,18 @@ func chatRequest(r Request) any {
 	}
 	for _, msg := range r.Messages {
 		m := chatMessage{Role: msg.Role}
+		var attachments []imagePart
+		flushText := func() {
+			if m.Content != "" {
+				m.Parts = append(m.Parts, imagePart{Type: "text", Text: m.Content})
+				m.Content = ""
+			}
+		}
 		flush := func() {
-			if m.Content != "" || m.Reasoning != "" || len(m.Calls) > 0 {
+			if len(m.Parts) > 0 {
+				flushText()
+			}
+			if len(m.Parts) > 0 || m.Content != "" || m.Reasoning != "" || len(m.Calls) > 0 {
 				messages = append(messages, m)
 			}
 			m = chatMessage{Role: msg.Role}
@@ -57,6 +89,11 @@ func chatRequest(r Request) any {
 			switch b.Type {
 			case "text":
 				m.Content += b.Text
+			case "image":
+				if b.Source != nil {
+					flushText()
+					m.Parts = append(m.Parts, imageURL(b.Source))
+				}
 			case "thinking":
 				m.Reasoning += b.Thinking
 			case "tool_use":
@@ -64,9 +101,17 @@ func chatRequest(r Request) any {
 			case "tool_result":
 				flush()
 				messages = append(messages, chatMessage{Role: "tool", CallID: b.ToolUseID, Content: b.Content})
+				// Chat tool replies are text-only. Keep all call IDs adjacent, then
+				// attach the images to the following user message.
+				if b.Image != nil {
+					attachments = append(attachments, imagePart{Type: "text", Text: "Image for " + b.ToolUseID}, imageURL(b.Image))
+				}
 			}
 		}
 		flush()
+		if len(attachments) > 0 {
+			messages = append(messages, chatMessage{Role: "user", Parts: attachments})
+		}
 	}
 	body := map[string]any{"model": r.Model, "messages": messages, "stream": r.Stream, "max_tokens": r.MaxTokens}
 	if r.Stream {

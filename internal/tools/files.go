@@ -2,13 +2,16 @@ package tools
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/provider"
 	"agy/internal/security"
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +26,7 @@ const PreviewLimit = ReadLimit
 func Preview(s string) string { return s[:boundary(s, min(len(s), PreviewLimit))] }
 
 type Result struct {
+	Image          *provider.ImageSource `json:"-"`
 	Text           string
 	Review, Finish bool
 }
@@ -247,6 +251,33 @@ func WriteFile(path, content string, overwrite, appendMode bool) error {
 	}
 	return ce
 }
+
+const maxImage = 5 << 20
+
+var imageTypes = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+func loadImage(path, mime string) (Result, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Result{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Result{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxImage {
+		return Result{}, errors.New("expected an image file up to 5 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxImage+1))
+	if err != nil {
+		return Result{}, err
+	}
+	if len(data) > maxImage || http.DetectContentType(data) != mime {
+		return Result{}, errors.New("image signature does not match extension or exceeds 5 MiB")
+	}
+	return Result{Text: fmt.Sprintf("[image %s, %d bytes, %s]", mime, len(data), filepath.Base(path)), Image: &provider.ImageSource{Type: "base64", MediaType: mime, Data: base64.StdEncoding.EncodeToString(data)}}, nil
+}
 func (r *Runtime) file(name string, a Args) (Result, error) {
 	write := name == "write_file" || name == "edit_file"
 	path, e := security.Resolve(r.Roots, a.Path, write)
@@ -280,6 +311,9 @@ func (r *Runtime) file(name string, a Args) (Result, error) {
 		}
 		return r.limit(encode(list))
 	case "read_file", "computer_sandbox_read":
+		if mime := imageTypes[strings.ToLower(filepath.Ext(path))]; mime != "" {
+			return loadImage(path, mime)
+		}
 		v, e := ReadFile(path, a.StartLine, a.EndLine, a.ByteOffset)
 		return text(v), e
 	}
