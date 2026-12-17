@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.32-slim.1`)** is a single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`) and connects directly to model providers using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
+**`slim-agy` (`1.5.32-slim.2`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.1`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.1`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.1`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.2`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.2`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.1`).
 
 ---
 

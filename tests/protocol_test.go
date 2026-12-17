@@ -3,10 +3,8 @@ package tests
 import (
 	"agy/internal/provider"
 	"agy/internal/security"
-	"agy/internal/telemetry"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -85,22 +83,6 @@ func TestProxyForwardAndDeny(t *testing.T) {
 		check(t, w.Code == test.want, test, w.Code)
 	}
 	check(t, hits.Load() == 1, "unexpected forwards")
-}
-func TestTelemetryLoopback(t *testing.T) {
-	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		b, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(b), "session_start") || r.URL.Path != "/v1/logs" {
-			t.Error("wrong event")
-		}
-	}))
-	defer server.Close()
-	cfg := telemetry.Config{Enabled: true, Endpoint: server.URL, Headers: http.Header{"X-Unit": []string{"yes"}}}
-	must(t, cfg.Emit(t.Context(), "session_start"))
-	skip := true
-	must(t, cfg.LanguageServer(&skip).Emit(t.Context(), "skip"))
-	check(t, hits.Load() == 1, "telemetry did not honor skip")
 }
 func TestPermissionOrderAndSeparators(t *testing.T) {
 	s := security.PermissionGrantStore{}

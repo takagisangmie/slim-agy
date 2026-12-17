@@ -7,7 +7,6 @@ import (
 	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/skills"
-	"agy/internal/telemetry"
 	"agy/internal/tools"
 	"agy/internal/version"
 	"bufio"
@@ -252,10 +251,6 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tc, err := telemetry.ConfigFromEnv()
-	if err != nil {
-		return err
-	}
 	if !o.Print && len(rest) > 0 {
 		switch rest[0] {
 		case "acp":
@@ -346,11 +341,6 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				return nil
 			}
 			return e.usage(ids, out)
-		}
-	}
-	if tc.Enabled {
-		if err = tc.Emit(ctx, "session_start"); err != nil {
-			return err
 		}
 	}
 	id := o.Conversation

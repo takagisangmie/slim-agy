@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.1`）** 是一款支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.2`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据；本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.1`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.1`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.2`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.2`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.1`）。
 
 ---
 

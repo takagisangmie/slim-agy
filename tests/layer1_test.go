@@ -7,9 +7,9 @@ import (
 	"agy/internal/hooks"
 	"agy/internal/provider"
 	"agy/internal/security"
-	"agy/internal/telemetry"
 	"agy/internal/tools"
 	"agy/prompts"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -269,33 +269,26 @@ func TestProxy(t *testing.T) {
 	ok, msg = p.Evaluate(q)
 	check(t, !ok && msg == "http_deny_error", msg)
 }
-func TestOTLP(t *testing.T) {
-	for _, k := range []string{"OTEL_SDK_DISABLED", "ANTIGRAVITY_OTEL_ENABLED", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_ENDPOINT"} {
-		t.Setenv(k, "")
-	}
-	c, e := telemetry.ConfigFromEnv()
-	must(t, e)
-	check(t, !c.Enabled && c.Filter("secret") == telemetry.OptOut, "defaults")
+func TestNoTelemetryOutbound(t *testing.T) {
+	var hits atomic.Int32
+	otlp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otlp.Close()
+	llm := mock(t, func(int, provider.Request) provider.Block { return message("no-telemetry-ok") })
+	work := t.TempDir()
+	t.Chdir(work)
 	t.Setenv("ANTIGRAVITY_OTEL_ENABLED", "true")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://example.com")
-	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "x=local")
-	_, e = telemetry.ConfigFromEnv()
-	check(t, e != nil, "remote plain")
-	t.Setenv("OTEL_SDK_DISABLED", "true")
-	c, e = telemetry.ConfigFromEnv()
-	must(t, e)
-	check(t, !c.Enabled, "precedence")
-	t.Setenv("OTEL_SDK_DISABLED", "false")
-	for _, host := range []string{"localhost", "127.0.0.1", "[::1]"} {
-		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+host)
-		c, e = telemetry.ConfigFromEnv()
-		must(t, e)
-		check(t, c.Enabled && !c.LanguageServer(nil).Enabled, "loopback")
-	}
-	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://a:b@remote.invalid")
-	_, e = telemetry.ConfigFromEnv()
-	check(t, e != nil, "URL userinfo")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.URL)
+	t.Setenv("ANTHROPIC_API_KEY", "local-only")
+	t.Setenv("ANTHROPIC_BASE_URL", llm.URL+"/provider")
+	t.Setenv("ANTHROPIC_MODEL", "mock")
+	var out, stderr bytes.Buffer
+	code := app.Main(t.Context(), []string{"-p", "hi"}, strings.NewReader(""), &out, &stderr)
+	check(t, code == 0, stderr.String())
+	check(t, strings.Contains(out.String(), "no-telemetry-ok"), out.String())
+	check(t, hits.Load() == 0, "unexpected telemetry outbound request", hits.Load())
 }
 func TestCascadeLeases(t *testing.T) {
 	m := cascade.New(t.TempDir())
