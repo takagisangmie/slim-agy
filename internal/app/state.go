@@ -1,0 +1,71 @@
+package app
+
+import (
+	"agy/internal/cascade"
+	"agy/internal/security"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+)
+
+type sessionState struct {
+	Mode  string `json:"mode"`
+	Model string `json:"model"`
+}
+
+func (e *Engine) saveState(id string) error {
+	return e.Manager.Store.Append(id, "session_state", sessionState{e.Mode, e.Model})
+}
+
+func (e *Engine) resumeState(id string, steps []cascade.Step, out io.Writer) error {
+	var saved sessionState
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Role != "session_state" {
+			continue
+		}
+		if json.Unmarshal(steps[i].Content, &saved) != nil || !slices.Contains([]string{"auto", "plan", "accept-edits"}, saved.Mode) {
+			return errors.New("invalid saved session mode")
+		}
+		break
+	}
+	restore := func(explicit bool, stored string, dst *string) string {
+		if explicit {
+			return "CLI override"
+		}
+		if stored != "" {
+			*dst = stored
+			return "restored"
+		}
+		return "startup default"
+	}
+	mode := restore(e.ModeSet, saved.Mode, &e.Mode)
+	model := restore(e.ModelSet, saved.Model, &e.Model)
+	e.planLocked = e.Mode == "plan"
+	if saved.Mode != e.Mode || saved.Model != e.Model {
+		if err := e.saveState(id); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "Resumed %s mode=%s (%s) model=%s (%s). Session approvals reset.\n", id, e.Mode, mode, security.Redact(e.Model), model)
+	return nil
+}
+
+// ACP runs several sessions concurrently. Never put a resumed session's
+// authority or model on the shared server engine.
+func (e *Engine) acpRun(ctx context.Context, id, prompt string, emit func(string, string)) (string, error) {
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		return "", err
+	}
+	local := &Engine{Options: e.Options, Admin: e.Admin, Config: e.Config, Manager: e.Manager, Client: e.Client, Roots: e.Roots, State: e.State, Log: e.Log}
+	if err = local.setup(); err != nil {
+		return "", err
+	}
+	if err = local.resumeState(id, steps, io.Discard); err != nil {
+		return "", err
+	}
+	return local.turn(ctx, e.runtime(id), "", prompt, emit)
+}

@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.32-slim.5`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
+**`slim-agy` (`1.5.32-slim.6`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key. This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.5`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.5`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.4`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.6`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
 
 ---
 
@@ -14,12 +14,12 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.5.32-slim.5`) |
+| Platform | CPU | Release Asset | Size (`v1.5.32-slim.6`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.95 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.87 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.57 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.37 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.04 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.97 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.65 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.45 MiB |
 | Linux | ARM64 | `slim-agy-linux-arm64` | 8.69 MiB |
 
 ### macOS and Linux
@@ -100,7 +100,9 @@ You can omit `--` before a local executable. The CLI saves entries in `.agy-clon
 }
 ```
 
-Review project commands and their arguments before granting access. Local servers run as your user, with standard credential variables filtered and explicit `env` values added. The client starts a process on first approved use and reuses it within the session. It tries newline-delimited JSON-RPC first and can retry initialization with `Content-Length` framing. Select `"framing":"ndjson"` for a slow-starting line server or `"framing":"content-length"` for a header-only server. Calls time out after 60 seconds. Timeout and session shutdown close the process tree. The `mcp` group provides `list_plugin_accounts`, `list_mcp_tools`, `call_mcp_tool`, `list_resources` and `read_resource`.
+Review project commands and their arguments before granting access. Local servers run as your user, with standard credential variables filtered and explicit `env` values added. The client starts a process on first approved use and reuses it within the session. It tries newline-delimited JSON-RPC first and can retry initialization with `Content-Length` framing. Select `"framing":"ndjson"` for a slow-starting line server or `"framing":"content-length"` for a header-only server. Calls time out after 60 seconds. Timeout and session shutdown close the process tree. The `mcp` group provides `list_plugin_accounts`, `list_mcp_tools`, `call_mcp_tool`, `list_resources`, `read_resource`, `list_mcp_prompts` and `get_mcp_prompt`.
+
+HTTP servers must accept `initialize` and `notifications/initialized` before discovery or execution. The client carries any returned `Mcp-Session-Id` on subsequent requests. After a stdio disconnect, check the server for side effects before retrying. The next call reconnects and refreshes tool discovery as needed. The transport never replays an interrupted call. Use `/mcp tools SERVER`, `/mcp resources SERVER`, `/mcp read SERVER URI`, `/mcp prompts SERVER` or `/mcp get SERVER NAME [JSON]` to inspect a server locally.
 
 Use `@screenshot.png` or `read_file` with a vision model. PNG, JPEG, GIF and WebP files must match their extensions and fit within 5 MiB each. Anthropic receives native images. Chat Completions receives image data URLs in user messages after any paired tool replies. The client reserves 4,096 context tokens per image as an estimate. Only a text label enters the session log. Attach the file again to include the original pixels in a later turn.
 
@@ -111,6 +113,15 @@ Load `web` for `read_url`. It reads public HTTP(S) text, strips scripts and styl
 Use `--effort low`, `medium`, `high` or `max` to set Anthropic `output_config.effort` or OpenAI `reasoning_effort`. The default omits the field. ACP reports tool call IDs, progress and token usage including cache reads. `session/cancel` interrupts the current turn, and the session can accept another prompt.
 
 In the REPL, press Ctrl+C during generation or a running command to return to the prompt. A color terminal highlights tool titles, step status and unified changes in `/diff`. Set `NO_COLOR` for plain text. Redirected output and JSON modes disable styling. File changes retain a summary when the current file no longer matches its checkpoint or a detailed diff is unavailable.
+
+## Resuming work and reviewing actions
+
+`--continue`, `resume` and `fork` recover the saved mode and model. Explicit `--mode` and `--model` flags take precedence. The startup summary on stderr identifies restored values and overrides. A resumed plan stays read-only until you explicitly change mode. Session approvals expire on restart.
+
+- Press ↑ or ↓ to navigate input history and Tab to complete a `/` command or an `@` path. Bracketed paste collects multiple lines into one prompt. Some Windows consoles strip paste markers. In that case a 220 ms pause separates unmarked text entries, so slow pastes may split and rapid entries may merge. Set `AGY_NO_STATUS=1` to hide the prompt status and input hint.
+- Enter `y` to approve once, `s` to approve the displayed scope for this session, `e` to supply edited JSON arguments or a replacement shell command, or `n reason` to return a denial reason to the model. Edited arguments go through policy checks again. Session grants match the exact arguments and directory by default. MCP grants cover reads on one server or calls to one named tool on that server.
+- The second consecutive identical tool batch receives a warning. The third stops before execution. MCP disconnects have a separate limit of six consecutive failures.
+- Invalid requests and authentication failures (400, 401, 403) stop after one attempt. Explicit lack of streaming support permits a non-streaming fallback. Transient responses such as 429 and 5xx have bounded retries. A failed turn in `--output-format stream-json` ends with a redacted `error` event.
 
 ## Request size and output limits
 
@@ -148,7 +159,9 @@ The first session snapshot records the working directory, OS, shell, Git branch 
 | `/steps`, `/artifacts`, `/artifacts task.md`, `/diff` | View the checklist, list or read session documents, and inspect file changes. |
 | `/usage`, `/cost`, `/context` | Inspect token totals, uncached input, cache reads, output, cache hit rate, and context size locally. |
 | `/mode [auto\|accept-edits\|plan]`, `/plan`, `/model`, `/swarm` | Inspect or change execution settings and manage workers. |
-| `/compact`, `/rewind [N]`, `/clear` | Summarize context, undo recent turns (one by default), or start a fresh conversation. |
+| `/help`, `/status`, `/history`, `/last`, `/branches` | Show commands, session state, user messages, the latest tool results or session forks locally. Unknown commands get a local suggestion. Use `//` for a literal leading slash. |
+| `/export [path]` | Save redacted user and assistant text without overwriting existing files. Disabled in plan mode. |
+| `/compact [focus]`, `/rewind [N]`, `/clear` | Summarize with optional guidance and show before/after message counts, undo recent turns (one by default), or start a fresh conversation. |
 
 The `artifacts` group adds `write_artifact` and `read_artifact`. Documents live under `.agy-clone/brain/<session-id>/`. Use `implementation_plan.md` for a plan, `walkthrough.md` for evidence, and `scratch/` for notes. `update_steps` maintains `task.md`. Conversation records and file preimages in `.agy-clone/checkpoints/` are local private data. Protect this directory as carefully as the workspace.
 
@@ -156,7 +169,7 @@ The `artifacts` group adds `write_artifact` and `read_artifact`. Documents live 
 
 `search_files` performs a literal search. Load `search` for regular expressions with `grep_search`. Both honor nested `.gitignore` rules, exclude `.git` and `node_modules`, and support `includes` and `excludes` glob arrays, `output_mode` (`content`, `files_only`, `count`) and `context` lines. Command previews use 8,192 bytes. Read pages use 46,080 bytes, with a continuation path and byte offset for larger output. Use `manage_task` with `Action: "log"` and `ByteOffset` to read incremental output, or `send_input` to write to the process.
 
-Context management shortens large, older tool results in the request while keeping the most recent two turns intact. When needed, a model-generated handoff retains decisions and open questions alongside recorded steps, artifacts and changed paths. A final conservative byte budget trims older turns and paired tool exchanges before sending, including during continuations. Oversized fixed instructions or schemas can still cause a clear error. The stored transcript is unchanged by request trimming.
+To preserve cache prefixes, micro-compaction starts only when serialized history exceeds 65% of the conservative context byte budget or after more than 12 tool exchanges. It shortens large, older tool results while preserving the latest six turns. When needed, a model-generated handoff retains decisions and open questions alongside recorded steps, artifacts and changed paths. A final conservative byte budget trims older turns and paired tool exchanges before sending, including during continuations. Oversized fixed instructions or schemas can still cause a clear error. The stored transcript is unchanged by request trimming.
 
 Sensitive file attempts are audited. Default-denied paths such as `.env` remain blocked. Recognized private keys and credential files return a redacted marker and trigger review for subsequent consequential actions. Explicit denies take precedence over approval requests and grants.
 
@@ -224,5 +237,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.5` tracks upstream `1.5.32`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.6` tracks upstream `1.5.32`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -16,7 +16,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -27,6 +26,7 @@ import (
 )
 
 type Options struct {
+	ModeSet, ModelSet                                                           bool
 	AllTools                                                                    bool
 	MaxTokens                                                                   int
 	APIKey, BaseURL, Provider                                                   string
@@ -132,6 +132,14 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 		security.RegisterSecret(o.APIKey)
 		return o, nil, e
 	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mode":
+			o.ModeSet = true
+		case "model":
+			o.ModelSet = true
+		}
+	})
 	if o.Help || !o.Print && len(rest) > 0 && rest[0] == "help" {
 		o.Help = true
 		fs.Usage()
@@ -145,9 +153,14 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	}
 	return o, rest, nil
 }
+
+type emittedError struct{ error }
+
 func Main(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
 	if e := run(ctx, args, in, out, stderr); e != nil {
-		fmt.Fprintln(stderr, security.Redact(e.Error()))
+		if _, ok := e.(emittedError); !ok {
+			fmt.Fprintln(stderr, security.Redact(e.Error()))
+		}
 		return 1
 	}
 	return 0
@@ -307,6 +320,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				return err
 			}
 			if !o.Print && len(rest) == 0 {
+				if err = e.resumeState(o.Conversation, steps, stderr); err != nil {
+					return err
+				}
 				fmt.Fprintln(out, o.Conversation)
 				return nil
 			}
@@ -324,7 +340,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			for _, t := range r.Registry().Schemas(e.Mode == "plan", r.Remote) {
 				names = append(names, t.Name)
 			}
-			srv := acp.Server{Manager: m, Run: e.Run, Commands: e.acpCommands(), Tools: names, Cancel: func(id string) { e.runtime(id).CloseMCP() }}
+			srv := acp.Server{Manager: m, Run: e.acpRun, Commands: e.acpCommands(), Tools: names, Cancel: func(id string) { e.runtime(id).CloseMCP() }}
 			return srv.Serve(ctx, in, out)
 		case "conversations", "sessions":
 			if len(rest) == 1 || rest[1] == "list" {
@@ -404,6 +420,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if len(steps) == 0 {
 			return errors.New("unknown conversation")
 		}
+		if err = e.resumeState(id, steps, stderr); err != nil {
+			return err
+		}
 	}
 	defer m.CancelTree(id)
 	if o.Print || len(rest) > 0 || o.Input == "stream-json" {
@@ -472,7 +491,14 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 			prompt = string(b)
 		}
-		return one(prompt)
+		err := one(prompt)
+		if err != nil && o.Output == "stream-json" {
+			if encErr := enc.Encode(object{"type": "error", "error": security.Redact(err.Error()), "session_id": id}); encErr != nil {
+				return encErr
+			}
+			return emittedError{err}
+		}
+		return err
 	}
 	return e.repl(ctx, id, in, out)
 }
@@ -531,8 +557,10 @@ func (e *Engine) records(id, role string, out io.Writer) {
 		fmt.Fprintln(out, security.Redact(err.Error()))
 		return
 	}
+	found := false
 	for _, s := range steps {
 		if s.Role == role {
+			found = true
 			if role == "file_change" {
 				var c struct{ Path, Diff string }
 				if json.Unmarshal(s.Content, &c) == nil {
@@ -547,6 +575,9 @@ func (e *Engine) records(id, role string, out io.Writer) {
 			}
 			fmt.Fprintln(out, security.Redact(string(s.Content)))
 		}
+	}
+	if !found && role == "file_change" {
+		fmt.Fprintln(out, "No file changes in this session.")
 	}
 }
 func (e *Engine) usage(ids []string, out io.Writer) error {
@@ -563,6 +594,20 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 	defer signal.Stop(interrupt)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 16<<20)
+	sc.Split(splitInput)
+	ed := editor{reader: bufio.NewReader(in), root: e.Roots[0]}
+	input, tty := in.(*os.File)
+	if tty {
+		st, err := input.Stat()
+		tty = err == nil && st.Mode()&os.ModeCharDevice != 0
+	}
+	if tty {
+		ed.pending = pendingPaste(input)
+	}
+	if tty && colored(out) {
+		fmt.Fprint(out, "\x1b[?2004h")
+		defer fmt.Fprint(out, "\x1b[?2004l")
+	}
 	e.Ask = func(msg string) (string, error) {
 		fmt.Fprint(out, msg)
 		if !sc.Scan() {
@@ -574,7 +619,32 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		line, err := e.Ask(paint(out, "1;36", "agy> "))
+		prompt := paint(out, "1;36", "agy> ")
+		if colored(out) && os.Getenv("AGY_NO_STATUS") == "" {
+			history, _ := e.history(id)
+			data, _ := json.Marshal(history)
+			prompt = paint(out, "36", fmt.Sprintf("[%s %s ~%dt] ", e.Mode, security.MaskSecrets(e.Model), len(data)/4)) + prompt
+		}
+		var line string
+		var err error
+		if tty && e.Output == "text" {
+			if restore, ok := inputMode(input); ok {
+				fmt.Fprint(out, prompt)
+				line, err = ed.read(out, prompt)
+				restore()
+			} else {
+				line, err = e.Ask(prompt)
+			}
+		} else {
+			fmt.Fprint(out, prompt)
+			if !sc.Scan() {
+				return sc.Err()
+			}
+			line = sc.Text()
+			if !strings.Contains(line, "\n") {
+				line = strings.TrimSpace(line)
+			}
+		}
 		if err == io.EOF {
 			return sc.Err()
 		}
@@ -585,6 +655,12 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		select {
 		case <-interrupt:
 		default:
+		}
+		if strings.Contains(line, "\n") {
+			if runErr := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); runErr != nil {
+				fmt.Fprintln(out, security.Redact(runErr.Error()))
+			}
+			continue
 		}
 		if strings.HasPrefix(line, "!") {
 			var result tools.Result
@@ -602,6 +678,15 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			continue
 		}
 		cmd, arg, _ := strings.Cut(line, " ")
+		if cmd == "/mcp" && strings.TrimSpace(arg) != "" {
+			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error {
+				_, err := e.local(turn, &id, cmd, strings.TrimSpace(arg), out)
+				return err
+			}); err != nil {
+				fmt.Fprintln(out, security.Redact(err.Error()))
+			}
+			continue
+		}
 		if handled, localErr := e.local(ctx, &id, cmd, strings.TrimSpace(arg), out); handled {
 			if localErr != nil {
 				fmt.Fprintln(out, security.Redact(localErr.Error()))
@@ -610,7 +695,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		}
 		switch cmd {
 		case "/changelog":
-			fmt.Fprintln(out, version.Version+" adds stdio MCP, images, read_url, cancellable turns and terminal colors. Use /usage for local token totals.")
+			fmt.Fprintln(out, version.Version+" adds persistent plan/model state, multiline paste, scoped approvals, MCP sessions and cache-aware compaction. Use /usage for local token totals.")
 		case "/agents":
 			if err = json.NewEncoder(out).Encode(e.runtime(id).Team.Active()); err != nil {
 				return err
@@ -673,6 +758,9 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			}
 			e.Auth, e.Client, e.Model = auth, auth.client(), auth.Model
 			e.configureWindow()
+			if err = e.saveState(id); err != nil {
+				return err
+			}
 			if err = auth.status(out); err != nil {
 				return err
 			}
@@ -684,7 +772,11 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			} else {
 				e.Mode = "plan"
 			}
-			fmt.Fprintln(out, e.Mode)
+			e.planLocked = e.Mode == "plan"
+			if err = e.saveState(id); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, e.Mode, "(use /plan to toggle)")
 		case "/diff":
 			e.records(id, "file_change", out)
 		case "/artifact":
@@ -703,6 +795,9 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		case "/model":
 			if arg != "" {
 				e.Model = arg
+				if err = e.saveState(id); err != nil {
+					return err
+				}
 			}
 			fmt.Fprintln(out, security.MaskSecrets(e.Model))
 		case "/effort":
@@ -711,11 +806,20 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			}
 			fmt.Fprintln(out, e.Effort)
 		case "/compact":
-			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.compact(turn, id) }); err != nil {
+			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.compactReport(turn, id, arg, out) }); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 			}
 		case "":
 		default:
+			if strings.HasPrefix(cmd, "//") {
+				line = line[1:]
+			} else if strings.HasPrefix(cmd, "/") {
+				fmt.Fprintf(out, "Unknown command. Try %s or /help. Prefix with // to send as a message.\n", closest(cmd))
+				continue
+			}
+			if colored(out) && os.Getenv("AGY_NO_STATUS") == "" {
+				fmt.Fprintln(out, "Working… Ctrl+C to interrupt")
+			}
 			if err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 			}

@@ -110,7 +110,7 @@ func (p adminSettings) tool(name string) bool {
 		return p.agentsEnabled()
 	case "swarm", "swarm_wait", "send_message", "post_message", "read_board":
 		return p.agentsEnabled() && permitted(p.Agents.AllowSwarm) && permitted(p.Agents.SwarmEnabled) && !p.Agents.DisableSwarm && p.feature("swarm")
-	case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+	case "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 		return p.mcpEnabled() && (p.MCP.AllowedServers == nil || len(p.MCP.AllowedServers) > 0)
 	case "read_artifact", "write_artifact":
 		return p.feature("artifacts")
@@ -145,7 +145,7 @@ func (p adminSettings) apply(r *tools.Runtime, config Settings) {
 	r.Enabled = func(name string) bool {
 		if r.MCPServers != nil && len(r.MCPServers) == 0 {
 			switch name {
-			case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+			case "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 				return false
 			}
 		}

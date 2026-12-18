@@ -191,6 +191,8 @@ var specs = map[string]string{
 	"update_focus":          "Content!|Record current focus.",
 	"submit_verdict":        "Content!|Record review decision.",
 	"read_url":              "URL!|Read public HTTP(S) page text.",
+	"list_mcp_prompts":      "Server!|List configured MCP prompts.",
+	"get_mcp_prompt":        "Server! Name! Arguments:o|Get a prompt template with arguments.",
 	"list_mcp_tools":        "Server!|List available MCP tools and input schemas.",
 	"call_mcp_tool":         "Server! Tool! Arguments:o|Call a configured MCP tool.",
 	"list_resources":        "Server!|List MCP resources.",
@@ -217,7 +219,7 @@ func (reg Registry) schemas(names []string, planning bool, remote map[string]str
 			if remote[n] == "" {
 				continue
 			}
-		case "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
+		case "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_plugin_accounts":
 			if len(remote) == 0 {
 				continue
 			}
@@ -250,12 +252,29 @@ func (reg Registry) schemas(names []string, planning bool, remote map[string]str
 }
 func PlanSafe(n string) bool {
 	switch n {
-	case "read_url", "list_mcp_tools", "grep_search", "read_artifact", "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
+	case "read_url", "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "grep_search", "read_artifact", "load_tools", "read_file", "search_files", "search_transcript", "list_directory", "memory_read", "memory_search", "ask_question", "update_steps", "update_focus", "exit_plan_mode", "finish", "search_web", "list_resources", "read_resource":
 		return true
 	}
 	return false
 }
+
+type EditRequest struct{ Input json.RawMessage }
+
+func (*EditRequest) Error() string { return "edit unavailable for this action" }
+
+// Edited input re-enters decoding, authorization, taint and workspace checks.
 func (r *Runtime) Execute(ctx context.Context, name string, v json.RawMessage) (Result, error) {
+	for range 8 {
+		result, err := r.execute(ctx, name, v)
+		var edit *EditRequest
+		if !errors.As(err, &edit) {
+			return result, err
+		}
+		v = edit.Input
+	}
+	return Result{}, errors.New("too many approval edits")
+}
+func (r *Runtime) execute(ctx context.Context, name string, v json.RawMessage) (Result, error) {
 	if e := ctx.Err(); e != nil {
 		return Result{}, e
 	}
@@ -419,11 +438,14 @@ func (r *Runtime) mcpServers() map[string]string {
 func (r *Runtime) remote(ctx context.Context, name string, a Args, v json.RawMessage) (Result, error) {
 	endpoint := r.Remote[name]
 	body := string(v)
-	if method := map[string]string{"list_mcp_tools": "tools/list", "list_resources": "resources/list", "read_resource": "resources/read", "call_mcp_tool": "tools/call"}[name]; method != "" {
-		endpoint = r.mcpServers()[a.Server]
+	if method := map[string]string{"list_mcp_prompts": "prompts/list", "get_mcp_prompt": "prompts/get", "list_mcp_tools": "tools/list", "list_resources": "resources/list", "read_resource": "resources/read", "call_mcp_tool": "tools/call"}[name]; method != "" {
+
 		params := map[string]any{}
-		if name == "call_mcp_tool" {
+		if name == "call_mcp_tool" || name == "get_mcp_prompt" {
 			params["name"] = a.Tool
+			if name == "get_mcp_prompt" {
+				params["name"] = a.Name
+			}
 			if a.Arguments == nil {
 				a.Arguments = map[string]any{}
 			}
@@ -431,10 +453,7 @@ func (r *Runtime) remote(ctx context.Context, name string, a Args, v json.RawMes
 		} else if name == "read_resource" {
 			params["uri"] = a.URI
 		}
-		if strings.HasPrefix(endpoint, "stdio:") {
-			return r.stdio(ctx, a.Server, method, params)
-		}
-		body = encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params, "id": cascade.ID()})
+		return r.callMCP(ctx, a.Server, method, params)
 	}
 	if endpoint == "" {
 		return Result{}, errors.New("adapter not configured")

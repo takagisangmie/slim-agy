@@ -1,0 +1,268 @@
+package app
+
+import (
+	"agy/internal/security"
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const pasteStart = "\x1b[200~"
+const pasteEnd = "\x1b[201~"
+
+func normalizePaste(s string) string {
+	return strings.NewReplacer("\r\n", "\n", "\r", "\n", pasteStart, "", pasteEnd, "").Replace(s)
+}
+
+// Normal pipes retain ScanLines behavior. Inside a bracket pair none of
+// LF, CR or CRLF ends a turn, even when the markers span input buffers.
+func splitInput(data []byte, eof bool) (int, []byte, error) {
+	pos := 0
+	for {
+		k := bytes.Index(data[pos:], []byte(pasteStart))
+		line := bytes.IndexByte(data[pos:], '\n')
+		if k < 0 || line >= 0 && line < k {
+			if pos == 0 {
+				return bufio.ScanLines(data, eof)
+			}
+			if line < 0 && !eof {
+				return 0, nil, nil
+			}
+			end := len(data)
+			if line >= 0 {
+				end = pos + line + 1
+			}
+			return end, []byte(normalizePaste(string(bytes.TrimSuffix(bytes.TrimSuffix(data[:end], []byte("\n")), []byte("\r"))))), nil
+		}
+		pos += k + len(pasteStart)
+		end := bytes.Index(data[pos:], []byte(pasteEnd))
+		if end < 0 {
+			if eof {
+				return 0, nil, errors.New("unfinished bracketed paste, no request sent")
+			}
+			return 0, nil, nil
+		}
+		pos += end + len(pasteEnd)
+	}
+}
+
+type editor struct {
+	pending func(bool) bool
+	reader  *bufio.Reader
+	history []string
+	root    string
+	skipLF  bool
+}
+
+func (e *editor) remember(s string) {
+	if s == "" || strings.HasPrefix(strings.TrimSpace(s), "/login") || strings.Contains(strings.ToLower(s), "--api-key") || security.Redact(s) != s {
+		return
+	}
+	if len(e.history) == 0 || e.history[len(e.history)-1] != s {
+		e.history = append(e.history, s)
+	}
+	if len(e.history) > 100 {
+		e.history = e.history[1:]
+	}
+}
+func (e *editor) complete(line string) []string {
+	var found []string
+	if strings.HasPrefix(line, "/") && !strings.Contains(line, " ") {
+		for _, c := range commands {
+			if strings.HasPrefix(c, line) {
+				found = append(found, c)
+			}
+		}
+		return found
+	}
+	start := strings.LastIndex(line, "@")
+	if start < 0 || start > 0 && line[start-1] != ' ' {
+		return nil
+	}
+	prefix := strings.TrimPrefix(line[start+1:], "\"")
+	dir, base := filepath.Split(prefix)
+	root, err := security.Resolve([]string{e.root}, filepath.Join(".", dir), false)
+	if err != nil {
+		return nil
+	}
+	entries, _ := os.ReadDir(root)
+	for _, item := range entries {
+		if !strings.HasPrefix(strings.ToLower(item.Name()), strings.ToLower(base)) || strings.ContainsAny(item.Name(), "\n\r\x1b\"") {
+			continue
+		}
+		p := filepath.ToSlash(dir + item.Name())
+		if _, err := security.Resolve([]string{e.root}, p, false); err != nil {
+			continue
+		}
+		if item.IsDir() {
+			p += "/"
+		}
+		if strings.Contains(p, " ") {
+			p = "\"" + p + "\""
+		}
+		found = append(found, line[:start]+"@"+p)
+		if len(found) >= 50 {
+			break
+		}
+	}
+	return found
+}
+func (e *editor) read(out io.Writer, prompt string) (string, error) {
+	var buf []rune
+	var draft, original string
+	var matches []string
+	index, selected := len(e.history), 0
+	pasted := false
+	redraw := func() { fmt.Fprint(out, "\r\x1b[2K", prompt, strings.ReplaceAll(plain(string(buf)), "\n", " ↵ ")) }
+	for {
+		ch, _, err := e.reader.ReadRune()
+		if err != nil {
+			return "", err
+		}
+		if e.skipLF {
+			e.skipLF = false
+			if ch == '\n' {
+				continue
+			}
+		}
+		if len(buf) > 16<<20 {
+			return "", errors.New("input too long")
+		}
+		switch ch {
+		case '\r', '\n':
+			e.skipLF = ch == '\r'
+			if !pasted && e.pending != nil && len(buf) > 0 && buf[0] != '/' {
+				if e.reader.Buffered() > 0 && e.skipLF {
+					next, _ := e.reader.Peek(1)
+					if next[0] == '\n' {
+						e.reader.Discard(1)
+						e.skipLF = false
+					}
+				}
+				if e.reader.Buffered() > 0 || e.pending(e.skipLF) {
+					buf = append(buf, '\n')
+					fmt.Fprintln(out)
+					continue
+				}
+			}
+			fmt.Fprintln(out)
+			s := string(buf)
+			if !pasted && !strings.Contains(s, "\n") {
+				s = strings.TrimSpace(s)
+			}
+			e.remember(s)
+			return s, nil
+		case 3:
+			fmt.Fprintln(out, "^C")
+			return "", nil
+		case 4, 26:
+			if len(buf) == 0 {
+				return "", io.EOF
+			}
+		case 8, 127:
+			matches = nil
+			if len(buf) > 0 {
+				buf = buf[:len(buf)-1]
+				redraw()
+			}
+		case '\t':
+			if len(matches) == 0 {
+				original = string(buf)
+				matches = e.complete(original)
+				selected = 0
+				if len(matches) > 1 {
+					fmt.Fprintln(out, "\n"+strings.Join(matches[:min(8, len(matches))], "  "))
+				}
+			} else {
+				selected = (selected + 1) % len(matches)
+			}
+			if len(matches) > 0 {
+				buf = []rune(matches[selected])
+				redraw()
+			}
+		case 27:
+			if len(matches) > 0 && e.reader.Buffered() == 0 {
+				matches = nil
+				buf = []rune(original)
+				redraw()
+				continue
+			}
+			c, err := e.reader.ReadByte()
+			if err != nil {
+				return "", err
+			}
+			if c != '[' && c != 'O' {
+				matches = nil
+				continue
+			}
+			seq := ""
+			for len(seq) < 12 {
+				c, err = e.reader.ReadByte()
+				if err != nil {
+					return "", err
+				}
+				seq += string(c)
+				if c >= 0x40 && c <= 0x7e {
+					break
+				}
+			}
+			switch seq {
+			case "200~":
+				// Treat pasted control sequences as data, never as editor commands.
+				var b bytes.Buffer
+				for {
+					part, err := e.reader.ReadSlice('~')
+					b.Write(part)
+					if b.Len() > 16<<20 {
+						return "", errors.New("paste too long")
+					}
+					if err == bufio.ErrBufferFull {
+						continue
+					}
+					if err != nil {
+						return "", errors.New("unfinished bracketed paste, no request sent")
+					}
+					if bytes.HasSuffix(b.Bytes(), []byte(pasteEnd)) {
+						break
+					}
+				}
+				s := normalizePaste(b.String())
+				buf = append(buf, []rune(s)...)
+				pasted = true
+				matches = nil
+				fmt.Fprint(out, plain(s))
+			case "A", "B":
+				direction := 1
+				if seq == "A" {
+					direction = -1
+				}
+				if len(matches) > 0 {
+					selected = (selected + direction + len(matches)) % len(matches)
+					buf = []rune(matches[selected])
+				} else {
+					if index == len(e.history) {
+						draft = string(buf)
+					}
+					index = max(0, min(len(e.history), index+direction))
+					s := draft
+					if index < len(e.history) {
+						s = e.history[index]
+					}
+					buf = []rune(s)
+				}
+				redraw()
+			}
+		default:
+			matches = nil
+			if ch >= 32 {
+				buf = append(buf, ch)
+				fmt.Fprint(out, string(ch))
+			}
+		}
+	}
+}

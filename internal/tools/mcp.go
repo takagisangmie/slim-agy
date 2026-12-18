@@ -26,9 +26,21 @@ func (r *Runtime) CloseMCP() {
 	}
 }
 
-func (r *Runtime) stdio(ctx context.Context, server, method string, params map[string]any) (Result, error) {
-	cfg, ok := r.LocalServers[server]
-	if !ok || cfg.Command == "" || !strings.HasPrefix(r.mcpServers()[server], "stdio:") {
+func (r *Runtime) MCPStatus(server string) string {
+	r.clients.mu.Lock()
+	defer r.clients.mu.Unlock()
+	if c := r.clients.items[server]; c != nil {
+		return c.Status()
+	}
+	return "not connected"
+}
+func (r *Runtime) callMCP(ctx context.Context, server, method string, params map[string]any) (Result, error) {
+	endpoint := r.mcpServers()[server]
+	cfg := r.LocalServers[server]
+	if endpoint != "" && !strings.HasPrefix(endpoint, "stdio:") {
+		cfg = mcp.Config{URL: endpoint}
+	}
+	if endpoint == "" || cfg.Command == "" && cfg.URL == "" {
 		return Result{}, errors.New("unknown MCP server")
 	}
 	r.clients.mu.Lock()
@@ -37,7 +49,7 @@ func (r *Runtime) stdio(ctx context.Context, server, method string, params map[s
 	}
 	c := r.clients.items[server]
 	if c == nil {
-		c = &mcp.Client{}
+		c = &mcp.Client{Proxy: r.Proxy}
 		r.clients.items[server] = c
 	}
 	r.clients.mu.Unlock()

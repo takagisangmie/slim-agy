@@ -25,7 +25,7 @@ func Classify(name, path string) Effect {
 			return ControlEdit
 		}
 		return WorkspaceEdit
-	case "read_url", "list_mcp_tools", "list_resources", "read_resource", "search_web", "search_marketplace", "webview_browser":
+	case "read_url", "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "list_resources", "read_resource", "search_web", "search_marketplace", "webview_browser":
 		return ExternalRead
 	case "run_command", "run_workflow", "memory_delete", "memory_write", "invoke_subagent", "swarm", "manage_task", "desktop", "schedule":
 		return Irreversible

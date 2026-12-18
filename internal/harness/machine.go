@@ -2,6 +2,7 @@ package harness
 
 import (
 	"agy/internal/hooks"
+	"agy/internal/mcp"
 	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/tools"
@@ -65,18 +66,19 @@ func NewGoalStopHook(goal string) GoalStopHook {
 }
 
 type Machine struct {
-	Tools      tools.Registry
-	Generate   func(context.Context, []provider.Message) (provider.Response, error)
-	Save       func(string, any) error
-	Emit       func(Event)
-	Hooks      hooks.Hooks
-	Limit      *GeneratorHook
-	Goal       GoalStopHook
-	Status     CortexStepStatus
-	StopReason int
-	last       string
-	repeat     int
-	mu         sync.Mutex
+	Tools       tools.Registry
+	Generate    func(context.Context, []provider.Message) (provider.Response, error)
+	Save        func(string, any) error
+	Emit        func(Event)
+	Hooks       hooks.Hooks
+	Limit       *GeneratorHook
+	Goal        GoalStopHook
+	Status      CortexStepStatus
+	StopReason  int
+	last        string
+	repeat      int
+	disconnects int
+	mu          sync.Mutex
 }
 
 func (m *Machine) event(s CortexStepStatus, n, t string, ids ...string) {
@@ -147,6 +149,11 @@ func (m *Machine) advanceToolDispatch(ctx context.Context, calls []provider.Bloc
 			v := c.result.Text
 			status := DONE
 			if c.err != nil {
+				if errors.Is(c.err, mcp.ErrDisconnected) {
+					m.last = ""
+					m.repeat = 0
+					m.disconnects++
+				}
 				v += " " + c.err.Error()
 				status = ERROR
 			} else if c.result.Review || c.result.Finish {
@@ -245,7 +252,14 @@ func (m *Machine) Advance(ctx context.Context, history []provider.Message) (fina
 			}
 			return "", fmt.Errorf("STOP_REASON_CLIENT_LOOPING (%d)", m.StopReason)
 		}
+		previous := m.disconnects
 		replies, answer, stop, e := m.advanceToolDispatch(ctx, calls)
+		if previous == m.disconnects {
+			m.disconnects = 0
+		}
+		if e == nil && m.repeat == 2 && len(replies) > 0 {
+			replies[0].Content += "\n[Repeated call. Check progress and change strategy before retrying.]"
+		}
 		if e != nil {
 			if ctx.Err() != nil {
 				cancelled := make([]provider.Block, len(calls))
@@ -265,6 +279,9 @@ func (m *Machine) Advance(ctx context.Context, history []provider.Message) (fina
 		}
 		if e = m.save("tool", saved); e != nil {
 			return "", e
+		}
+		if m.disconnects >= 6 {
+			return "", errors.New("MCP connection failed repeatedly; check server status before retrying")
 		}
 		history = append(history, provider.Message{Role: "user", Content: replies})
 		if stop {

@@ -3,6 +3,7 @@ package harness
 import (
 	"agy/internal/cascade"
 	"agy/internal/provider"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -96,6 +97,9 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 			return c, e
 		}
 		summary, e := summarize(prompt)
+		if provider.PermanentRequestError(e) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+			return c, e
+		}
 		if e == nil && strings.TrimSpace(summary) != "" {
 			c.Summary = summary
 			return c, nil

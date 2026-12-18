@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -64,12 +63,12 @@ func execute(t *testing.T, r *tools.Runtime, n string, v any) tools.Result {
 	must(t, e)
 	return result
 }
-func TestMatrix57(t *testing.T) {
+func TestMatrix59(t *testing.T) {
 	r := runtimeAt(t)
 	reg := r.Registry()
-	check(t, len(reg) == 46, len(reg))
+	check(t, len(reg) == 48, len(reg))
 	parallel := strings.Fields("read_file run_command search_web list_resources read_resource search_marketplace update_focus")
-	serial := strings.Fields("read_url list_mcp_tools grep_search read_artifact write_artifact ask_custom_permission ask_question call_mcp_tool computer_sandbox_read define_subagent desktop edit_file enter_plan_mode exit_plan_mode finish generate_image invoke_subagent list_directory list_plugin_accounts load_tools manage_subagents manage_task memory_delete memory_read memory_search memory_write post_message read_board run_workflow schedule search_files search_transcript send_message submit_verdict swarm swarm_wait update_steps webview_browser write_file")
+	serial := strings.Fields("read_url get_mcp_prompt list_mcp_prompts list_mcp_tools grep_search read_artifact write_artifact ask_custom_permission ask_question call_mcp_tool computer_sandbox_read define_subagent desktop edit_file enter_plan_mode exit_plan_mode finish generate_image invoke_subagent list_directory list_plugin_accounts load_tools manage_subagents manage_task memory_delete memory_read memory_search memory_write post_message read_board run_workflow schedule search_files search_transcript send_message submit_verdict swarm swarm_wait update_steps webview_browser write_file")
 	for _, n := range append(parallel, serial...) {
 		v := reg[n]
 		_, declared := v.(tools.ConcurrencyDeclarer)
@@ -86,7 +85,7 @@ func TestMatrix57(t *testing.T) {
 				declared++
 			}
 		}
-		check(t, len(matrix) == 57 && declared == 14 && count == map[string]int{"read_file": 14, "edit_file": 8}[name], len(matrix), declared, count)
+		check(t, len(matrix) == 59 && declared == 14 && count == map[string]int{"read_file": 14, "edit_file": 8}[name], len(matrix), declared, count)
 	}
 	check(t, !tools.Concurrent(tools.Wrap(nil)), "nil delegate")
 }
@@ -515,18 +514,52 @@ func verifyACP(t *testing.T, cmd *exec.Cmd) {
 	must(t, cmd.Wait())
 }
 func TestMCP(t *testing.T) {
+	methods := []string{"initialize", "notifications/initialized", "tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "prompts/get"}
+	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(b), "resources/list") {
-			t.Error("method")
+		var q struct {
+			Method string
+			ID     int
+			Params map[string]any
 		}
-		fmt.Fprint(w, `{"result":{"resources":[]}}`)
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		i := int(n.Add(1)) - 1
+		if i >= len(methods) || q.Method != methods[i] || i > 0 && r.Header.Get("Mcp-Session-Id") != "session-id" {
+			t.Errorf("bad request %d %s", i, q.Method)
+			w.WriteHeader(400)
+			return
+		}
+		switch q.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "session-id")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-03-26","capabilities":{"prompts":{},"tools":{}}}}`, q.ID)
+		case "notifications/initialized":
+			if q.ID != 0 {
+				t.Error("notification has id")
+			}
+			w.WriteHeader(202)
+		case "tools/list":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"method\":\"tools/list\"}}\n\n", q.ID)
+		default:
+			if q.Method == "prompts/get" && q.Params["name"] != "review" {
+				t.Error(q.Params)
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"method":%q}}`, q.ID, q.Method)
+		}
 	}))
 	defer srv.Close()
 	r := runtimeAt(t)
+	defer r.CloseMCP()
 	r.Remote = map[string]string{"local": srv.URL}
-	v := execute(t, r, "list_resources", tools.Args{Server: "local"})
-	check(t, strings.Contains(v.Text, "resources"), v)
+	for i, name := range []string{"list_mcp_tools", "call_mcp_tool", "list_resources", "read_resource", "list_mcp_prompts", "get_mcp_prompt"} {
+		v := execute(t, r, name, json.RawMessage(`{"Server":"local","Tool":"echo","Name":"review","URI":"docs://a"}`))
+		check(t, strings.Contains(v.Text, methods[i+2]), v)
+	}
+	check(t, int(n.Load()) == len(methods) && strings.Contains(r.MCPStatus("local"), "prompts"), n.Load())
 }
 func TestPlanRelayCLI(t *testing.T) {
 	var seen []string

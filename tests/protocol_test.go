@@ -45,6 +45,7 @@ func TestMessagesJSONFallback(t *testing.T) {
 				t.Error("first call did not request SSE")
 			}
 			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":{"message":"streaming is not supported"}}`)
 			return
 		}
 		if req.Stream {

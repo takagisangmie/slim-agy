@@ -98,6 +98,7 @@ func TestOpenAIFallbackAndRetryBudgets(t *testing.T) {
 		switch i {
 		case 1:
 			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":{"message":"streaming is not supported"}}`)
 		case 2:
 			w.WriteHeader(429)
 		case 3:

@@ -21,7 +21,7 @@ var groups = map[string][]string{
 	"subagent":     {"define_subagent", "invoke_subagent", "manage_subagents"},
 	"swarm":        {"swarm", "swarm_wait", "send_message", "post_message", "read_board"},
 	"web":          {"read_url"},
-	"mcp":          {"list_plugin_accounts", "list_mcp_tools", "list_resources", "read_resource", "call_mcp_tool"},
+	"mcp":          {"list_plugin_accounts", "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "list_resources", "read_resource", "call_mcp_tool"},
 	"ask_question": {"ask_question", "ask_custom_permission"},
 	"memory":       {"memory_read", "memory_search", "memory_write", "memory_delete"},
 	"remote":       {"search_web", "search_marketplace", "webview_browser", "desktop", "generate_image"},

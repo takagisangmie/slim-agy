@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.5`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.6`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.5`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.5`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.4`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.6`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
 
 ---
 
@@ -14,12 +14,12 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.5`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.6`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 23.95 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.87 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.57 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.37 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.04 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.97 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.65 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.45 MiB |
 | Linux | ARM64 | `slim-agy-linux-arm64` | 8.69 MiB |
 
 ### macOS 与 Linux
@@ -100,7 +100,9 @@ slim-agy mcp remove docs
 }
 ```
 
-授权前请检查项目中的命令和参数。本地服务以当前用户身份运行，继承经过凭据过滤的环境变量，并加入显式配置的 `env`。客户端在首次获准调用后启动进程，在当前会话内复用。默认先尝试换行分隔的 JSON-RPC，初始化失败时可改用 `Content-Length` 帧头重试。启动较慢的换行服务可指定 `"framing":"ndjson"`，仅支持帧头的服务可指定 `"framing":"content-length"`。单次调用上限为 60 秒，超时或退出会话时回收进程树。`mcp` 工具组提供 `list_plugin_accounts`、`list_mcp_tools`、`call_mcp_tool`、`list_resources` 和 `read_resource`。
+授权前请检查项目中的命令和参数。本地服务以当前用户身份运行，继承经过凭据过滤的环境变量，并加入显式配置的 `env`。客户端在首次获准调用后启动进程，在当前会话内复用。默认先尝试换行分隔的 JSON-RPC，初始化失败时可改用 `Content-Length` 帧头重试。启动较慢的换行服务可指定 `"framing":"ndjson"`，仅支持帧头的服务可指定 `"framing":"content-length"`。单次调用上限为 60 秒，超时或退出会话时回收进程树。`mcp` 工具组提供 `list_plugin_accounts`、`list_mcp_tools`、`call_mcp_tool`、`list_resources`、`read_resource`、`list_mcp_prompts` 和 `get_mcp_prompt`。
+
+客户端先完成 HTTP 服务的 `initialize` 和 `notifications/initialized` 握手，再查询或调用工具。若服务返回 `Mcp-Session-Id`，后续请求会携带该标识。标准输入输出连接断开时，客户端不会自动重放中断的调用。请先核实操作是否已生效，下次调用时客户端会重新连接并按需刷新工具列表。可通过 `/mcp tools SERVER`、`/mcp resources SERVER`、`/mcp read SERVER URI`、`/mcp prompts SERVER` 或 `/mcp get SERVER NAME [JSON]` 在本地浏览服务内容。
 
 使用支持视觉输入的模型时，可通过 `@screenshot.png` 或 `read_file` 附加图片。PNG、JPEG、GIF 和 WebP 的文件头须与扩展名一致，单张不超过 5 MiB。Anthropic 收到原生图片块，OpenAI 兼容接口通过用户消息接收图片数据地址，工具调用会先补齐对应的工具回复。每张图片估算预留 4,096 个上下文词元。会话日志只保留文字标签，后续轮次若需重新分析原图，请再次附加文件。
 
@@ -111,6 +113,15 @@ slim-agy mcp remove docs
 通过 `--effort` 选择 `low`、`medium`、`high` 或 `max`，对应 Anthropic 的 `output_config.effort` 和 OpenAI 的 `reasoning_effort`。默认省略该字段。ACP 返回工具调用标识、执行进度和包含缓存读取的用量统计。`session/cancel` 会中断当前轮次，会话仍可继续接收新请求。
 
 在交互模式下，模型生成或命令运行期间按 Ctrl+C 可返回提示符。彩色终端会突出显示工具标题、步骤状态和 `/diff` 的统一差异。设置 `NO_COLOR` 可关闭着色，重定向与 JSON 输出会自动关闭着色。当文件已被外部修改或无法安全显示详细差异时，仍保留行数摘要。
+
+## 恢复会话与审批操作
+
+`--continue`、`resume` 和 `fork` 会恢复会话保存的模式和模型。显式指定的 `--mode` 和 `--model` 优先。启动时，标准错误流会列出恢复和覆盖的设置。恢复后的计划模式保持只读，直到用户主动切换模式。重启后需重新授权。
+
+- 用 ↑ 和 ↓ 浏览输入历史，用 Tab 补全 `/` 命令或 `@` 路径。带粘贴标记的多行文本会合并为一条消息。部分 Windows 控制台会去掉粘贴标记，此时程序以 220 毫秒的间隔区分普通文本输入，缓慢的粘贴可能被拆分，快速的独立输入可能被合并。设置 `AGY_NO_STATUS=1` 可隐藏提示符状态和输入提示。
+- 输入 `y` 单次批准，`s` 在当前会话内按所示范围授权，`e` 修改参数或命令，`n 原因` 拒绝并将理由反馈给模型。修改后的参数会重新接受策略检查。默认按完整参数和目录匹配授权。MCP 按同一服务的只读访问或该服务的单个具名工具分别授权。
+- 连续第二次发出相同的工具调用组合会收到提醒，第三次会在执行前停止。MCP 断线采用独立计数，连续失败六次后停止。
+- 请求无效或认证失败（400、401、403）仅发一次请求。服务明确表示不支持流式时可切换为非流式请求，429、5xx 等临时故障允许有限次重试。`--output-format stream-json` 中失败的轮次以脱敏后的 `error` 事件结束。
 
 ## 请求体积与输出上限
 
@@ -148,7 +159,9 @@ slim-agy resume SESSION_ID
 | `/steps`、`/artifacts`、`/artifacts task.md`、`/diff` | 查看步骤、列出或读取会话工件、查看文件改动。 |
 | `/usage`、`/cost`、`/context` | 在本地查看累计词元、未缓存输入、缓存读取、输出、缓存命中率和上下文大小。 |
 | `/mode [auto\|accept-edits\|plan]`、`/plan`、`/model`、`/swarm` | 查看或切换执行模式、模型和管理协作组。 |
-| `/compact`、`/rewind [N]`、`/clear` | 压缩上下文、撤销最近若干轮（默认一轮）或开始新会话。 |
+| `/help`、`/status`、`/history`、`/last`、`/branches` | 在本地查看命令、会话状态、用户消息、最近一批工具结果或会话分叉。未知命令会在本地提示建议，用 `//` 可发送以斜杠开头的正文。 |
+| `/export [path]` | 保存脱敏后的用户和助手正文，不覆盖已有文件。计划模式下禁用。 |
+| `/compact [focus]`、`/rewind [N]`、`/clear` | 指定可选的摘要重点并显示压缩前后消息数、撤销最近若干轮（默认一轮）或开始新会话。 |
 
 `artifacts` 工具组提供 `write_artifact` 和 `read_artifact`。工件保存在 `.agy-clone/brain/<会话编号>/`。可将计划写入 `implementation_plan.md`，将验证记录写入 `walkthrough.md`，在 `scratch/` 中保存草稿。`update_steps` 维护 `task.md`。会话记录和 `.agy-clone/checkpoints/` 下的文件原始快照属于本地私有数据，请妥善保护。
 
@@ -156,7 +169,7 @@ slim-agy resume SESSION_ID
 
 `search_files` 使用字面匹配，加载 `search` 后可用 `grep_search` 进行正则搜索。两者都遵循各级 `.gitignore`，排除 `.git` 和 `node_modules`，支持 `includes`、`excludes` 通配模式数组、`output_mode`（`content`、`files_only`、`count`）及 `context` 上下文行数。命令预览上限为 8,192 字节，每页读取上限为 46,080 字节。较长输出提供续读路径和字节偏移。通过 `manage_task` 的 `Action: "log"` 和 `ByteOffset` 增量读取后台输出，使用 `send_input` 发送交互输入。
 
-上下文管理先在请求中缩短较早的大型工具结果，保留最近两轮完整内容。需要时由模型总结决策和未决问题，并附上步骤、工件和变更路径。最后按保守的字节预算裁剪较早的完整回合和成对的工具调用与结果，续写也执行同一检查。固定指令或工具定义过大时仍会明确报错。请求裁剪不会修改原始会话记录。
+为保留缓存前缀，仅在序列化历史超过保守上下文字节预算的 65% 或工具交互超过 12 轮时启用微压缩，缩短较早的大型工具结果并保留最近六轮完整内容。需要时由模型总结决策和未决问题，并附上步骤、工件和变更路径。最后按保守的字节预算裁剪较早的完整回合和成对的工具调用与结果，续写也执行同一检查。固定指令或工具定义过大时仍会明确报错。请求裁剪不会修改原始会话记录。
 
 敏感文件访问尝试会留下审计记录。`.env` 等默认拒绝路径仍不可读取。已识别的私钥和凭据文件只返回脱敏标记，后续高影响操作需复核。权限优先级依次为拒绝、询问和允许。
 
@@ -224,5 +237,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.5` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.6` 对应上游 `1.5.32`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

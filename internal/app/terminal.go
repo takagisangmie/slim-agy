@@ -51,6 +51,9 @@ func (e *Engine) terminalTool(ctx context.Context, id, name string, a tools.Args
 		return tools.Result{}, err
 	}
 	e.bindAgents(r)
+	if e.Config.Network != nil || e.Sandbox {
+		r.Proxy = &security.Proxy{Rules: e.Config.Network}
+	}
 	r.Ask = e.Ask
 	plan := harness.PlanExecute{Planning: e.Mode == "plan"}
 	r.Authorize = func(n string, arg tools.Args) error { return e.authorizeAction(&plan, n, arg, true) }
@@ -63,6 +66,13 @@ func (e *Engine) terminalTool(ctx context.Context, id, name string, a tools.Args
 
 func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.Writer) (bool, error) {
 	switch cmd {
+	case "/help":
+		fmt.Fprintln(out, strings.Join(commands, "  "))
+		fmt.Fprintln(out, "Use @path for files, !command for local execution, //text to send /text. /plan toggles read-only mode. Ctrl+C cancels the current turn.")
+	case "/status":
+		return true, e.status(*id, out)
+	case "/history", "/branches", "/export", "/last":
+		return true, e.inspect(*id, cmd, arg, out)
 	case "/rules":
 		h, err := e.environment(e.runtime(*id))
 		if err != nil {
@@ -78,10 +88,13 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		if !e.Admin.mcpEnabled() {
 			return true, adminDenied("MCP")
 		}
+		if arg != "" {
+			return true, e.browseMCP(ctx, *id, arg, out)
+		}
 		var names []string
 		for k := range e.Config.Remote {
 			if e.Admin.server(k) {
-				names = append(names, k)
+				names = append(names, k+" ["+e.runtime(*id).MCPStatus(k)+"]")
 			}
 		}
 		slices.Sort(names)
@@ -122,6 +135,10 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 				return true, errors.New("mode must be plan, auto or accept-edits")
 			}
 			e.Mode = arg
+			e.planLocked = arg == "plan"
+			if err := e.saveState(*id); err != nil {
+				return true, err
+			}
 		}
 		fmt.Fprintln(out, e.Mode)
 	case "/cost":
@@ -132,6 +149,7 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		hit := float64(u.CacheRead) * 100 / float64(max(1, u.Input+u.CacheRead))
 		fmt.Fprintf(out, "input=%d cache_read=%d output=%d cache_hit_rate=%.2f%%\n", u.Input, u.CacheRead, u.Output, hit)
 	case "/clear":
+		e.approvals.reset()
 		e.Manager.CancelTree(*id)
 		e.runtime(*id).CloseMCP()
 		*id = cascade.ID()
@@ -151,6 +169,9 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		r := e.runtime(*id)
 		r.Authorize = func(n string, a tools.Args) error { return e.authorize(&harness.PlanExecute{}, n, a) }
 		if err := r.Rewind(count); err != nil {
+			return true, err
+		}
+		if err := e.saveState(*id); err != nil {
 			return true, err
 		}
 		fmt.Fprintf(out, "Rewound %d turn(s).\n", count)

@@ -238,8 +238,15 @@ type Client struct {
 	API                  ModelAPIRetryConfig
 	Output               ModelOutputRetryConfig
 }
-type apiError struct{ status int }
+type apiError struct {
+	status            int
+	streamUnsupported bool
+}
 
+func PermanentRequestError(err error) bool {
+	var e apiError
+	return errors.As(err, &e) && e.status >= 400 && e.status < 500 && e.status != 408 && e.status != 429
+}
 func (e apiError) Error() string {
 	if e.status == http.StatusUnauthorized || e.status == http.StatusForbidden {
 		return fmt.Sprintf("HTTP %d %s. Run /logout or 'slim-agy auth login' to sign in with another key", e.status, http.StatusText(e.status))
@@ -380,9 +387,9 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 				return Response{}, invalid
 			}
 			out--
-		case errors.As(e, &ae) && ae.status == 400 && r.Stream:
+		case errors.As(e, &ae) && ae.streamUnsupported && r.Stream:
 			r.Stream = false
-		case errors.As(e, &ae) && ae.status < 500 && ae.status != 429 && ae.status != 408:
+		case PermanentRequestError(e):
 			return Response{}, e
 		default:
 			if api <= 0 {
@@ -439,7 +446,14 @@ func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Re
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return res, apiError{resp.StatusCode}
+		ae := apiError{status: resp.StatusCode}
+		if resp.StatusCode == 400 && r.Stream {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			s := strings.ToLower(string(raw))
+			// Only negotiate non-streaming when the endpoint explicitly rejects streaming.
+			ae.streamUnsupported = !strings.Contains(s, "invalid_request_error") && (strings.Contains(s, "streaming is not supported") || strings.Contains(s, "unsupported_stream") || strings.Contains(s, "stream is not supported"))
+		}
+		return res, ae
 	}
 	rd := bufio.NewReader(resp.Body)
 	peek, _ := rd.Peek(1)

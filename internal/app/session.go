@@ -85,7 +85,9 @@ func decodeSettings(b []byte, cfg *Settings) error {
 }
 
 type Engine struct {
-	Admin adminSettings
+	planLocked bool
+	approvals  approvalStore
+	Admin      adminSettings
 	Options
 	Auth     credentials
 	Config   Settings
@@ -133,7 +135,7 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		return adminDenied(name)
 	}
 	switch name {
-	case "list_mcp_tools", "call_mcp_tool", "read_resource", "list_resources":
+	case "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "call_mcp_tool", "read_resource", "list_resources":
 		if !e.Admin.server(a.Server) {
 			return adminDenied("MCP server")
 		}
@@ -180,7 +182,7 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 	case "computer_sandbox_read":
 		res.Action = "read_file"
 	case "read_file", "write_file", "edit_file", "list_directory", "search_files", "memory_write", "memory_delete":
-	case "list_mcp_tools", "call_mcp_tool", "desktop", "generate_image", "webview_browser", "read_resource", "list_resources", "search_web", "search_marketplace":
+	case "list_mcp_prompts", "get_mcp_prompt", "list_mcp_tools", "call_mcp_tool", "desktop", "generate_image", "webview_browser", "read_resource", "list_resources", "search_web", "search_marketplace":
 		res.Target = e.Config.Remote[name]
 		if a.Server != "" {
 			res.Target = e.Config.Remote[a.Server]
@@ -236,14 +238,7 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 	if e.Ask == nil {
 		return errors.New("approval required. " + msg)
 	}
-	answer, err := e.Ask(msg + " [y/N] ")
-	if err != nil {
-		return err
-	}
-	if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
-		return nil
-	}
-	return errors.New("approval declined")
+	return e.review(name, a, msg, manual)
 }
 func (e *Engine) runtime(id string) *tools.Runtime {
 	e.mu.Lock()
@@ -318,7 +313,7 @@ func outputConfig(effort string) map[string]string {
 	}
 	return map[string]string{"effort": effort}
 }
-func (e *Engine) compact(ctx context.Context, id string) error {
+func (e *Engine) compact(ctx context.Context, id string, focus ...string) error {
 	steps, err := e.Manager.Store.Load(id)
 	if err != nil {
 		return err
@@ -330,6 +325,9 @@ func (e *Engine) compact(ctx context.Context, id string) error {
 		}
 	}
 	c, err := harness.Checkpoint(steps, func(prompt string) (string, error) {
+		if len(focus) > 0 && focus[0] != "" {
+			prompt = "Prioritize this user-specified focus in the handoff: " + focus[0] + "\n" + prompt
+		}
 		req := provider.Request{Model: e.Model, OutputConfig: outputConfig(e.Effort), MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}
 		v, err := e.Client.Generate(ctx, req, nil)
 		if err == nil {
@@ -365,10 +363,32 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	plan := harness.PlanExecute{Planner: planner, Executor: execModel, Planning: e.Mode == "plan" || planner != execModel}
 	r.Handoff = func(name, v string) error {
-		if err := plan.Transfer(name, v); err != nil {
+		if name == "exit_plan_mode" && e.planLocked {
+			return errors.New("plan mode is read-only until the user exits with /plan or --mode accept-edits")
+		}
+		next := plan
+		if err := next.Transfer(name, v); err != nil {
 			return err
 		}
-		return r.Record("handoff", plan)
+		if err := r.Record("handoff", next); err != nil {
+			return err
+		}
+		if parentID == "" && !next.Dual() {
+			mode := e.Mode
+			if next.Planning {
+				mode = "plan"
+			} else if mode == "plan" {
+				mode = "accept-edits"
+			}
+			if mode != e.Mode {
+				if err := r.Record("session_state", sessionState{mode, e.Model}); err != nil {
+					return err
+				}
+				e.Mode = mode
+			}
+		}
+		plan = next
+		return nil
 	}
 	r.Ask = e.Ask
 	r.Emit = emit
@@ -420,6 +440,11 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	if e.AllTools {
 		r.EnableAllGroups()
 	}
+	if len(history) == 0 && parentID == "" && e.Mode != "" {
+		if err = e.saveState(id); err != nil {
+			return "", err
+		}
+	}
 	if len(history) == 0 {
 		if err = h.Run(ctx, "SessionStart", id); err != nil {
 			return "", err
@@ -438,13 +463,15 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		w = 128000
 	}
 	limit := harness.MaxTokenLimit(w, cfg.MaxOutputTokens, cfg.MaxTokenLimit)
-	history = harness.MicroCompact(history, 2)
+	history = harness.CompactUnderPressure(history, w)
 	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && (len(b)/4 >= limit || len(b)+8192 >= w-cfg.MaxOutputTokens) {
 		if err = e.compact(ctx, id); err == nil {
 			history, err = e.history(id)
 			if err != nil {
 				return "", err
 			}
+		} else if provider.PermanentRequestError(err) {
+			return "", err
 		} else if ctx.Err() != nil {
 			return "", ctx.Err()
 		} else if e.Log != nil {

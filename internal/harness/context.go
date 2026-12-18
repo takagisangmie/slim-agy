@@ -3,6 +3,7 @@ package harness
 import (
 	"agy/internal/provider"
 
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -31,6 +32,25 @@ func clipMiddle(s string, n int) string {
 
 func userTurn(m provider.Message) bool {
 	return m.Role == "user" && len(m.Content) > 0 && m.Content[0].Type != "tool_result"
+}
+
+// Keep ordinary conversations byte-stable. Charge bytes conservatively,
+// matching HardFit. Tool rounds only trigger folding after twelve exchanges.
+func CompactUnderPressure(history []provider.Message, window int) []provider.Message {
+	if window <= 0 {
+		window = 128000
+	}
+	rounds := 0
+	for _, m := range history {
+		if len(m.Content) > 0 && m.Content[0].Type == "tool_result" {
+			rounds++
+		}
+	}
+	raw, _ := json.Marshal(history)
+	if len(raw) <= window*65/100 && rounds <= 12 {
+		return history
+	}
+	return MicroCompact(history, 6)
 }
 
 // MicroCompact is a per-request view. Keep tool IDs, errors and all decisions.

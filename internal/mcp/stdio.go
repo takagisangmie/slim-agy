@@ -3,7 +3,6 @@ package mcp
 
 import (
 	"agy/internal/security"
-	"agy/internal/version"
 	"bufio"
 	"bytes"
 	"context"
@@ -13,9 +12,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,11 @@ type object = map[string]any
 // A server has one reader and at most one call in flight. Notifications and
 // server pings may be interleaved with the response to that call.
 type Client struct {
+	Proxy    *security.Proxy
+	http     httpSession
+	state    atomic.Value
+	current  atomic.Pointer[process]
+	refresh  bool
 	once     sync.Once
 	slot     chan struct{}
 	lifetime context.Context
@@ -45,6 +51,7 @@ type process struct {
 	out    *bufio.Reader
 	close  func()
 	header bool
+	done   <-chan struct{}
 	seq    int
 }
 
@@ -85,7 +92,7 @@ func start(c Config, dir string, env []string, header bool) (*process, error) {
 	closeJob := sync.OnceFunc(func() { _ = job.Close() })
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); closeJob(); close(done) }()
-	return &process{in: in, out: bufio.NewReader(out), header: header, close: func() {
+	return &process{done: done, in: in, out: bufio.NewReader(out), header: header, close: func() {
 		closeJob()
 		_ = in.Close()
 		_ = out.Close()
@@ -244,6 +251,30 @@ func (c *Client) exchange(ctx context.Context, method string, params object) (js
 	return data, err
 }
 
+func (c *Client) Status() string {
+	if p := c.current.Load(); p != nil {
+		select {
+		case <-p.done:
+			return "disconnected"
+		default:
+		}
+	}
+
+	if state, ok := c.state.Load().(string); ok {
+		return state
+	}
+	return "not connected"
+}
+func (c *Client) connected(capabilities map[string]json.RawMessage) {
+	var names []string
+	for _, name := range []string{"tools", "resources", "prompts"} {
+		if capabilities[name] != nil {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	c.state.Store("connected " + strings.Join(names, ","))
+}
 func (c *Client) setup() {
 	c.once.Do(func() {
 		c.slot = make(chan struct{}, 1)
@@ -269,6 +300,19 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if cfg.URL != "" {
+		return c.httpCall(ctx, cfg.URL, method, params)
+	}
+	if c.proc != nil {
+		select {
+		case <-c.proc.done:
+			c.proc.close()
+			c.proc = nil
+			c.refresh = true
+			c.state.Store("disconnected")
+		default:
+		}
+	}
 	if c.proc == nil {
 		header := cfg.Framing == "content-length"
 		for {
@@ -277,6 +321,7 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 				return nil, err
 			}
 			c.proc = p
+			c.current.Store(p)
 			initCtx := ctx
 			auto := cfg.Framing == "" && !header
 			if auto {
@@ -284,18 +329,43 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 				initCtx, stop = context.WithTimeout(ctx, 5*time.Second)
 				defer stop()
 			}
-			_, err = c.exchange(initCtx, "initialize", object{"protocolVersion": "2024-11-05", "capabilities": object{}, "clientInfo": object{"name": "slim-agy", "version": version.Version}})
+			info, err := c.exchange(initCtx, "initialize", initializeParams())
 			if err == nil {
+				var init struct{ Capabilities map[string]json.RawMessage }
+				_ = json.Unmarshal(info, &init)
+				c.connected(init.Capabilities)
 				break
 			}
+			c.state.Store("disconnected")
 			var rpc *rpcError
 			if !auto || ctx.Err() != nil || errors.As(err, &rpc) {
+				if !errors.As(err, &rpc) && ctx.Err() == nil {
+					return nil, fmt.Errorf("%w during initialize: %w", ErrDisconnected, err)
+				}
 				return nil, fmt.Errorf("MCP initialize: %w", err)
 			}
 			header = true
 		}
 	}
-	return c.exchange(ctx, method, params)
+	if c.refresh && method == "tools/call" {
+		if _, err := c.exchange(ctx, "tools/list", object{}); err != nil {
+			if c.proc == nil {
+				c.state.Store("disconnected")
+				return nil, fmt.Errorf("%w during tools refresh: %w", ErrDisconnected, err)
+			}
+			return nil, fmt.Errorf("MCP refresh: %w", err)
+		}
+	}
+	if method == "tools/call" || method == "tools/list" {
+		c.refresh = false
+	}
+	data, err := c.exchange(ctx, method, params)
+	if err != nil && c.proc == nil {
+		c.refresh = true
+		c.state.Store("disconnected")
+		return nil, fmt.Errorf("%w: %w; outcome unknown, no replay. Next call reconnects", ErrDisconnected, err)
+	}
+	return data, err
 }
 
 func (c *Client) Close() {
