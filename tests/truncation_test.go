@@ -26,7 +26,7 @@ func TestMaxTokenSettings(t *testing.T) {
 		args []string
 		want int
 	}{
-		{"", nil, 32768},
+		{"", nil, 131072},
 		{"", []string{"--settings", `{"max_output_tokens":512}`}, 512},
 		{"701", []string{"--settings", `{"max_output_tokens":400}`}, 701},
 		{"invalid", []string{"--max-tokens", "295"}, 295},

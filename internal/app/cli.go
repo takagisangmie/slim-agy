@@ -28,7 +28,7 @@ import (
 type Options struct {
 	ModeSet, ModelSet                                                           bool
 	AllTools                                                                    bool
-	MaxTokens                                                                   int
+	MaxTokens, Window                                                           int
 	APIKey, BaseURL, Provider                                                   string
 	Global                                                                      bool
 	Print, Sandbox, Skip, Continue, Help, Version                               bool
@@ -58,6 +58,14 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 		fs.BoolVar(&o.Print, k, false, "print one result for a prompt or stdin")
 	}
 	fs.BoolVar(&o.AllTools, "all-tools", false, "advertise all available tools")
+	fs.Func("context-window", "context window limit in tokens (AGY_CONTEXT_WINDOW, default 500000)", func(s string) error {
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			return errors.New("expected a positive integer")
+		}
+		o.Window = n
+		return nil
+	})
 	fs.Func("max-tokens", fmt.Sprintf("positive output token limit (AGY_MAX_TOKENS, default %d)", provider.DefaultMaxTokens), func(s string) error {
 		n, err := strconv.Atoi(s)
 		if err != nil || n <= 0 {
@@ -250,6 +258,15 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if err = decodeSettings([]byte(raw), &e.Config); err != nil {
 			return err
 		}
+	}
+	if o.Window > 0 {
+		e.Config.Window = o.Window
+	} else if raw := os.Getenv("AGY_CONTEXT_WINDOW"); raw != "" && e.Config.Window == 0 {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return errors.New("AGY_CONTEXT_WINDOW must be a positive integer")
+		}
+		e.Config.Window = n
 	}
 	e.Config.MaxOutputTokens, err = provider.ResolveMaxTokens(o.MaxTokens, e.Config.MaxOutputTokens)
 	if err != nil {

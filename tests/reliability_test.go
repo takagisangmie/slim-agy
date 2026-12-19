@@ -100,7 +100,10 @@ func TestStablePrefixAndPressure(t *testing.T) {
 	for range 7 {
 		h = append(h, provider.User("question"), provider.Message{Role: "assistant", Content: []provider.Block{call("read_file", "{}")}}, provider.Message{Role: "user", Content: []provider.Block{{Type: "tool_result", Content: strings.Repeat("b", 4000)}}})
 	}
-	view := harness.CompactUnderPressure(h, 34000)
+	// ~28,000 bytes (~7,000 tokens): must stay untouched under 64K token window, and compact under 8K token window.
+	untouched := harness.CompactUnderPressure(h, 64000)
+	check(t, len(untouched[2].Content[0].Content) == 4000, "64k window must not prematurely compact 7k tokens")
+	view := harness.CompactUnderPressure(h, 8000)
 	check(t, len(view[2].Content[0].Content) < 512 && len(view[5].Content[0].Content) == 4000 && len(h[2].Content[0].Content) == 4000, "pressure bounds")
 }
 func TestClientErrorsEndStream(t *testing.T) {

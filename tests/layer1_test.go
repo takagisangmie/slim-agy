@@ -348,10 +348,11 @@ func TestStoreRecovery(t *testing.T) {
 	}
 }
 func TestCompaction(t *testing.T) {
-	check(t, harness.DefaultReserve == 32768, "default output reserve")
-	check(t, harness.MaxTokenLimit(128000, 0, 0) == 88000, "default compaction threshold")
-	check(t, harness.MaxTokenLimit(128000, 0, 999999) == 95232, "reserve output before compaction")
+	check(t, harness.DefaultReserve == 131072, "default output reserve")
+	check(t, harness.MaxTokenLimit(128000, 32768, 0) == 88000, "default compaction threshold")
+	check(t, harness.MaxTokenLimit(128000, 32768, 999999) == 95232, "reserve output before compaction")
 	check(t, harness.MaxTokenLimit(128000, 8192, 999999) == 119808, "explicit output reserve")
+	check(t, harness.MaxTokenLimit(500000, 0, 0) == 368928, "500k default threshold")
 	check(t, harness.MaxTokenLimit(10000, 0, 0) == 0, "small window")
 	tries := 0
 	c, e := harness.Checkpoint([]cascade.Step{{Index: 3, Role: "user", Content: json.RawMessage(`"request"`)}}, func(prompt string) (string, error) {

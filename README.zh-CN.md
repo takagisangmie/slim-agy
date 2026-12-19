@@ -2,7 +2,7 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.6`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.7`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
@@ -14,7 +14,7 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.6`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.7`） |
 |---|---|---|---:|
 | Windows | x64 | `slim-agy-windows-amd64.exe` | 24.04 MiB |
 | macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.97 MiB |
@@ -237,5 +237,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.6` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.7` 对应上游 `1.5.32`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -167,11 +167,16 @@ func TestParityThreeTiers(t *testing.T) {
 		check(t, strings.Contains(cp.Handoff(), v), cp.Handoff())
 	}
 	req := provider.Request{Model: "mock", System: "static", Messages: h, MaxTokens: 100}
-	fit, err := harness.HardFit(req, 1600, "anthropic")
+	fit, err := harness.HardFit(req, 475, "anthropic")
 	must(t, err)
 	b, err := json.Marshal(fit)
 	must(t, err)
 	check(t, len(b) <= 1500 && fit.Messages[0].Content[0].Text == "last" && len(fit.Messages) == 3 && h[8].Content[0].Content == long, "hard fit")
+	// Verify ~15K tokens (~60KB) fits completely untouched inside a 64K token window with 32K output reserve.
+	big60k := provider.Request{Model: "mock", System: "static", Messages: []provider.Message{provider.User(strings.Repeat("x", 60000))}, MaxTokens: 32768}
+	fit64k, err := harness.HardFit(big60k, 64000, "anthropic")
+	must(t, err)
+	check(t, len(fit64k.Messages) == 1 && len(fit64k.Messages[0].Content[0].Text) == 60000, "64k HardFit keeps 60KB (~15k tokens) intact")
 	_, err = harness.HardFit(req, 100, "anthropic")
 	check(t, err != nil, "impossible window accepted")
 }

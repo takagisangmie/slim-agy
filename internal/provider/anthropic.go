@@ -256,7 +256,7 @@ func (e apiError) Error() string {
 
 var invalid = errors.New("invalid or incomplete model output")
 
-const DefaultMaxTokens = 32768
+const DefaultMaxTokens = 131072
 const maxContinuations = 2
 
 // ResolveMaxTokens keeps the context reserve, native and OpenAI requests in sync.

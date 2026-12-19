@@ -460,11 +460,11 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}()
 	w := cfg.Window
 	if w == 0 {
-		w = 128000
+		w = 500000
 	}
 	limit := harness.MaxTokenLimit(w, cfg.MaxOutputTokens, cfg.MaxTokenLimit)
 	history = harness.CompactUnderPressure(history, w)
-	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && (len(b)/4 >= limit || len(b)+8192 >= w-cfg.MaxOutputTokens) {
+	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && (len(b)+3)/4 >= limit {
 		if err = e.compact(ctx, id); err == nil {
 			history, err = e.history(id)
 			if err != nil {
@@ -490,6 +490,22 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	rules := env.Rules
 	machine := harness.Machine{Tools: reg, Save: r.Record, Hooks: h, Goal: harness.NewGoalStopHook(cfg.Goal), Limit: harness.NewMaxGeneratorInvocationsHook()}
+	var lastCompactLen int
+	machine.Compact = func(c context.Context, msgs []provider.Message) ([]provider.Message, error) {
+		msgs = harness.CompactUnderPressure(msgs, w)
+		b, _ := json.Marshal(msgs)
+		if limit > 0 && len(msgs) > 3 && (len(b)+3)/4 >= limit && len(msgs) > lastCompactLen+2 {
+			if cerr := e.compact(c, id); cerr == nil {
+				if next, herr := e.history(id); herr == nil && len(next) > 0 {
+					lastCompactLen = len(next)
+					return next, nil
+				}
+			} else if provider.PermanentRequestError(cerr) || c.Err() != nil {
+				return msgs, cerr
+			}
+		}
+		return msgs, nil
+	}
 	if cfg.MaxGeneratorInvocations > 0 {
 		machine.Limit = harness.NewMaxGeneratorInvocationsHook(cfg.MaxGeneratorInvocations)
 	}

@@ -44,7 +44,7 @@ func TestOpenAISSEToolRoundTrip(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if body.MaxTokens != 32768 {
+		if body.MaxTokens != 131072 {
 			t.Errorf("unexpected OpenAI max_tokens %d", body.MaxTokens)
 		}
 		if body.Cache != nil || !body.Stream || len(body.Tools) != 1 || body.Tools[0].Function.Name != "read_file" || body.Tools[0].Function.Parameters["type"] != "object" || body.Effort != "high" || len(body.Messages) < 2 || body.Messages[0].Role != "system" || body.Messages[1].Content != "go" {

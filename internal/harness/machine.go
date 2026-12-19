@@ -67,6 +67,7 @@ func NewGoalStopHook(goal string) GoalStopHook {
 
 type Machine struct {
 	Tools       tools.Registry
+	Compact     func(context.Context, []provider.Message) ([]provider.Message, error)
 	Generate    func(context.Context, []provider.Message) (provider.Response, error)
 	Save        func(string, any) error
 	Emit        func(Event)
@@ -208,6 +209,13 @@ func (m *Machine) Advance(ctx context.Context, history []provider.Message) (fina
 		m.event(GENERATING, "", "")
 		if e := m.Hooks.Run(ctx, "PreInvocation", m.Limit.Count); e != nil {
 			return "", e
+		}
+		if m.Compact != nil {
+			compacted, ce := m.Compact(ctx, history)
+			if ce != nil {
+				return "", ce
+			}
+			history = compacted
 		}
 		res, e := m.Generate(ctx, history)
 		if e != nil {

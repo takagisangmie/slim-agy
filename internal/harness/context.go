@@ -34,20 +34,14 @@ func userTurn(m provider.Message) bool {
 	return m.Role == "user" && len(m.Content) > 0 && m.Content[0].Type != "tool_result"
 }
 
-// Keep ordinary conversations byte-stable. Charge bytes conservatively,
-// matching HardFit. Tool rounds only trigger folding after twelve exchanges.
+// Keep ordinary conversations byte-stable until estimated token pressure warrants folding.
 func CompactUnderPressure(history []provider.Message, window int) []provider.Message {
 	if window <= 0 {
-		window = 128000
-	}
-	rounds := 0
-	for _, m := range history {
-		if len(m.Content) > 0 && m.Content[0].Type == "tool_result" {
-			rounds++
-		}
+		window = 500000
 	}
 	raw, _ := json.Marshal(history)
-	if len(raw) <= window*65/100 && rounds <= 12 {
+	estTokens := (len(raw) + 3) / 4
+	if estTokens <= window*65/100 {
 		return history
 	}
 	return MicroCompact(history, 6)
@@ -77,11 +71,11 @@ func MicroCompact(history []provider.Message, recent int) []provider.Message {
 	return out
 }
 
-// HardFit bounds the serialized input conservatively at one byte per available
-// token. Drop whole turns first, then whole call/result pairs, never one side.
+// HardFit bounds the estimated input tokens (ceil(bytes/4) plus fixed image
+// overhead). Drop whole turns first, then whole call/result pairs, never one side.
 func HardFit(req provider.Request, window int, format string) (provider.Request, error) {
 	if window <= 0 {
-		window = 128000
+		window = 500000
 	}
 	reserve := req.MaxTokens
 	if reserve <= 0 {
@@ -124,7 +118,7 @@ func HardFit(req provider.Request, window int, format string) (provider.Request,
 			}
 		}
 		b, err := view.Payload(format)
-		return len(b) + extra, err
+		return (len(b)+3)/4 + extra, err
 	}
 	n, err := size()
 	if err != nil || n <= budget {
@@ -191,7 +185,7 @@ func HardFit(req provider.Request, window int, format string) (provider.Request,
 	// Preserve the latest user instruction at both ends when it alone is too long.
 	if len(req.Messages) == 1 && len(req.Messages[0].Content) == 1 && req.Messages[0].Content[0].Type == "text" {
 		s := req.Messages[0].Content[0].Text
-		for limit := min(len(s), budget); limit > 64; limit /= 2 {
+		for limit := min(len(s), budget*4); limit > 64; limit /= 2 {
 			short := clipMiddle(s, limit)
 			if strings.TrimSpace(short) == "" {
 				break

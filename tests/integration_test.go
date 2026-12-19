@@ -140,7 +140,7 @@ func TestCLISubcommands(t *testing.T) {
 	d := t.TempDir()
 	srv := mock(t, func(int, provider.Request) provider.Block { return message("ok") })
 	cli := func(args ...string) string { return runCLI(t, d, srv.URL, "", args...) }
-	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.32-slim.6" && strings.Contains(cli("help"), "json-schema"), "help")
+	check(t, strings.TrimSpace(cli("--version")) == "slim-agy 1.5.32-slim.7" && strings.Contains(cli("help"), "json-schema"), "help")
 	cli("--prompt", "hello")
 	id := strings.TrimSpace(cli("conversations", "list"))
 	check(t, id != "", "no id")

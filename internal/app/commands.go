@@ -76,7 +76,7 @@ func (e *Engine) usageReport(_ context.Context, id string) (string, error) {
 	}
 	window := e.Config.Window
 	if window <= 0 {
-		window = 128000
+		window = 500000
 	}
 	b, err := json.Marshal(object{"context_tokens_estimate": estimate, "context_window": window, "messages": len(history), "input_tokens": sum.Input, "output_tokens": sum.Output, "cache_read": sum.CacheRead, "cache_read_input_tokens": sum.CacheRead, "total_tokens": sum.Input + sum.CacheRead + sum.Output})
 	return string(b), err
