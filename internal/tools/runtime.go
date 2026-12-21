@@ -15,37 +15,47 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 type Args struct {
-	Includes, Excludes    []string
-	Context, ContextLines int
-	OutputMode, Pattern   string
-	Group                 string
-	Groups                []string
-	Model, Fork, Title    string
-	Steps                 []Step
-	Questions             []Question
+	Includes, Excludes                                                  []string
+	Context, ContextLines, MaxDepth                                     int
+	OutputMode, Pattern                                                 string
+	Group                                                               string
+	Groups                                                              []string
+	Model, Fork, Title                                                  string
+	Steps                                                               []Step
+	Questions                                                           []Question
 	Definition
-	Path, Content, Target, Replacement                              string
-	Overwrite, Append, AllowMultiple                                bool
-	Edits                                                           []Hunk
-	ArtifactMetadata                                                *ArtifactMetadata
-	StartLine, EndLine, ByteOffset                                  int
-	Scope, Query, Type                                              string
-	Limit                                                           int
-	CommandLine, Cwd, Action, TaskID, Input, Script, ScriptPath     string
-	Args                                                            []string
-	IsDaemon, Sync                                                  bool
-	MaxTimeoutMs, WaitMsBeforeAsync, DurationSeconds, MaxIterations int
-	CronExpression, Prompt, TimerCondition                          string
-	TypeName, Workspace, Role, Brief, Message, To, AgentID, Channel string
-	Tasks                                                           []string
-	N                                                               int
-	Async                                                           bool
-	Reason, Plan, Question, Summary, Server, URI, Tool, URL         string
-	Arguments                                                       map[string]any
+	Path, Content, Target, Replacement                                  string
+	DirectoryPath, SearchDirectory                                      string
+	Paths                                                               []string
+	Overwrite, Append, AllowMultiple                                    bool
+	CaseInsensitive, IsRegex                                            bool
+	Edits                                                               []Hunk
+	ArtifactMetadata                                                    *ArtifactMetadata
+	StartLine, EndLine, ByteOffset, Offset                              int
+	Scope, Query, Type                                                  string
+	Queries                                                             []string
+	Limit, Count                                                        int
+	CommandLine, Cwd, Action, TaskID, Input, Script, ScriptPath         string
+	Args                                                                []string
+	IsDaemon, Sync, ExactTiming                                         bool
+	MaxTimeoutMs, WaitMsBeforeAsync, DurationSeconds, MaxIterations     int
+	CronExpression, Prompt, TimerCondition                              string
+	TypeName, Workspace, Role, Brief, Message, To, Recipient            string
+	AgentID, Channel, Focus, Grant                                      string
+	ConversationIds, Tasks                                              []string
+	N, Since, Seq                                                       int
+	Seqs                                                                []int
+	Async, MentionsOnly                                                 bool
+	Reversible                                                          *bool
+	Reason, Plan, Question, Summary, Server, ServerName, URI, Tool      string
+	ToolName, URL, Domain, SearchType, CountryCode, Kind                string
+	Arguments                                                           map[string]any
 }
 
 func Decode(input json.RawMessage) (Args, error) {
@@ -62,6 +72,49 @@ func Decode(input json.RawMessage) (Args, error) {
 	if e == nil {
 		e = json.Unmarshal(b, &a)
 	}
+	if e == nil {
+		if a.Server == "" {
+			a.Server = a.ServerName
+		}
+		if a.Tool == "" {
+			a.Tool = a.ToolName
+		}
+		if a.To == "" {
+			a.To = a.Recipient
+		}
+		if a.Content == "" {
+			a.Content = a.Focus
+		}
+		if a.Content == "" && (a.Reversible != nil || a.Reason != "") {
+			if a.Reversible != nil {
+				a.Content = "reversible=" + strconv.FormatBool(*a.Reversible)
+			}
+			if a.Reason != "" {
+				if a.Content != "" {
+					a.Content += ": "
+				}
+				a.Content += a.Reason
+			}
+		}
+		if a.ByteOffset == 0 && a.Offset > 0 {
+			a.ByteOffset = a.Offset
+		}
+		if a.Path == "" {
+			if a.DirectoryPath != "" {
+				a.Path = a.DirectoryPath
+			} else if a.SearchDirectory != "" {
+				a.Path = a.SearchDirectory
+			} else if len(a.Paths) > 0 {
+				a.Path = a.Paths[0]
+			}
+		}
+		if a.Question == "" {
+			a.Question = a.Grant
+		}
+		if a.Query == "" && len(a.Queries) > 0 {
+			a.Query = a.Queries[0]
+		}
+	}
 	return a, e
 }
 
@@ -70,6 +123,7 @@ type Runtime struct {
 	ToolGroups               []string
 	Enabled                  func(string) bool
 	Model                    string
+	stepsMu                  sync.Mutex
 	Steps                    []Step
 	Emit                     func(string, string)
 	Skills                   []skills.Skill
@@ -137,7 +191,7 @@ func (r *Runtime) Registry() Registry {
 		}
 		v := tool{name, r}
 		switch name {
-		case "read_file", "run_command", "search_web", "list_resources", "read_resource", "search_marketplace", "update_focus":
+		case "read_file", "run_command", "search_web", "list_resources", "read_resource", "search_marketplace", "update_focus", "update_steps":
 			reg[name] = concurrent{v}
 		default:
 			reg[name] = v
@@ -169,15 +223,15 @@ var specs = map[string]string{
 	"run_command":           "CommandLine! Cwd WaitMsBeforeAsync:i MaxTimeoutMs:i IsDaemon:b Sync:b|" + shellDescription + " A running TaskId can be checked with manage_task. Sync waits for exit.",
 	"run_workflow":          "Script ScriptPath Args:a Cwd WaitMsBeforeAsync:i Sync:b|Run one Python script or script path.",
 	"manage_task":           "Action! TaskId Input ByteOffset:i|Use list, status, log (byte offset), send_input or kill.",
-	"schedule":              "DurationSeconds:i CronExpression Prompt! TimerCondition MaxIterations:i IsDaemon:b|Schedule a prompt by duration or five-field cron. Cancel early if TimerCondition file exists.",
+	"schedule":              "DurationSeconds:i CronExpression Prompt! TimerCondition MaxIterations:i IsDaemon:b ExactTiming:b|Schedule a prompt by duration or five-field cron. Cancel early on TimerCondition ('never', 'any', sender ID, or file path).",
 	"define_subagent":       "Name! Description SystemPrompt EnableWriteTools:b EnableSubagentTools:b EnableMCPTools:b|Register a restricted role.",
 	"invoke_subagent":       "TypeName Role Prompt! Workspace Async:b|Use research for read-only work, self for a fork, or a custom TypeName. Workspace is inherit, share or branch.",
 	"manage_subagents":      "Action! AgentID|List, inspect or kill workers.",
 	"send_message":          "To! Message!|Send a message to a worker ID.",
 	"swarm":                 "action name n:i brief tasks:a workspace agent_id model fork title|Use add, fork, status, models, title, model or kill. For add use inherit/share/branch workspace and optional fork from coordinator or worker name. Model targets a name, group-* or all.",
-	"post_message":          "Channel Message!|Post to the team board.",
-	"read_board":            "Channel|List board and incoming direct messages.",
-	"swarm_wait":            "|Wait until workers finish.",
+	"post_message":          "Channel Message!|Post to the team board (@worker mentions notify teammates).",
+	"read_board":            "Channel Since:i Seqs:a MentionsOnly:b Limit:i|List board posts and incoming direct messages incrementally.",
+	"swarm_wait":            "Since:i MentionsOnly:b|Wait until workers finish or matching board posts arrive.",
 	"memory_read":           "path! scope|Read MEMORY.md, preferences.md or topics/lowercase-slug.md.",
 	"memory_search":         "query! scope type limit:i|Search local project or global notes.",
 	"memory_write":          "path! scope content!|Store safe notes.",
@@ -421,7 +475,7 @@ func (r *Runtime) search(ctx context.Context, name string, a Args) (Result, erro
 		if _, e := security.Resolve(r.Roots[:1], p, false); e != nil {
 			r.Gate.ObserveExternal()
 		}
-		hits, e = r.searchFiles(ctx, p, a, name == "grep_search")
+		hits, e = r.searchFiles(ctx, p, a, name == "grep_search" || a.IsRegex)
 		if e != nil {
 			return Result{}, e
 		}

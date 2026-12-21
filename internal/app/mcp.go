@@ -96,8 +96,17 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 	}
 	cfg.MCPServers = project
 	for name, c := range project {
+		if c.Disabled {
+			continue
+		}
 		if err := validateServer(name, c); err != nil {
 			return nil, err
+		}
+		for k, v := range c.Headers {
+			key := strings.ToUpper(k)
+			if strings.Contains(key, "AUTH") || strings.Contains(key, "KEY") || strings.Contains(key, "TOKEN") || strings.Contains(key, "SECRET") || strings.Contains(key, "PASS") {
+				security.RegisterSecret(v)
+			}
 		}
 		if c.Command != "" {
 			cfg.Remote[name] = "stdio:" + name
@@ -123,13 +132,24 @@ func (e *Engine) manageServers(args []string, saved servers, path string, out io
 	}
 	if len(args) == 0 || args[0] == "list" {
 		names := []string{}
+		seen := map[string]bool{}
 		for k := range e.Config.Remote {
 			if e.Admin.server(k) {
+				names = append(names, k)
+				seen[k] = true
+			}
+		}
+		for k, c := range saved {
+			if c.Disabled && !seen[k] && e.Admin.server(k) {
 				names = append(names, k)
 			}
 		}
 		slices.Sort(names)
 		for _, name := range names {
+			if c, ok := saved[name]; ok && c.Disabled {
+				fmt.Fprintln(out, security.Redact(name+" [disabled]"))
+				continue
+			}
 			target := e.Config.Remote[name]
 			if strings.HasPrefix(target, "stdio:") {
 				target = "stdio " + e.Config.MCPServers[name].Command
@@ -138,30 +158,120 @@ func (e *Engine) manageServers(args []string, saved servers, path string, out io
 		}
 		return nil
 	}
-	if len(args) < 2 {
-		return errors.New("expected mcp add NAME [--] URL|COMMAND [args...] or remove NAME")
-	}
-	name := args[1]
-	if !e.Admin.server(name) {
-		return adminDenied("MCP server")
-	}
-	switch {
-	case args[0] == "remove" && len(args) == 2:
-		delete(saved, name)
-	case args[0] == "add" && len(args) >= 3:
-		c := mcp.Config{Command: args[2], Args: args[3:]}
-		if strings.Contains(c.Command, "://") {
-			if len(c.Args) != 0 {
+	if args[0] == "add" {
+		var kind string
+		env := map[string]string{}
+		headers := map[string]string{}
+		pos := 1
+		for pos < len(args) {
+			s := args[pos]
+			if s == "--" {
+				pos++
+				break
+			}
+			if !strings.HasPrefix(s, "-") {
+				break
+			}
+			key, val, eq := strings.Cut(strings.TrimLeft(s, "-"), "=")
+			next := func() (string, error) {
+				if eq {
+					return val, nil
+				}
+				if pos+1 >= len(args) {
+					return "", fmt.Errorf("missing value for %s", s)
+				}
+				pos++
+				return args[pos], nil
+			}
+			switch key {
+			case "t", "type":
+				v, err := next()
+				if err != nil {
+					return err
+				}
+				kind = strings.ToLower(v)
+				if kind != "stdio" && kind != "http" {
+					return errors.New("mcp add --type must be stdio or http")
+				}
+			case "e", "env":
+				v, err := next()
+				if err != nil {
+					return err
+				}
+				k, ev, ok := strings.Cut(v, "=")
+				if !ok || k == "" || strings.ContainsAny(k, "\x00=") {
+					return errors.New("expected --env KEY=value")
+				}
+				env[k] = ev
+			case "H", "header":
+				v, err := next()
+				if err != nil {
+					return err
+				}
+				k, hv, ok := strings.Cut(v, ":")
+				if !ok || strings.TrimSpace(k) == "" {
+					return errors.New("expected --header 'Key: Value'")
+				}
+				headers[strings.TrimSpace(k)] = strings.TrimSpace(hv)
+			default:
+				return fmt.Errorf("unknown mcp add flag %s", s)
+			}
+			pos++
+		}
+		rest := args[pos:]
+		if len(rest) < 2 {
+			return errors.New("expected mcp add [flags] <name> <commandOrUrl> [args...]")
+		}
+		name := rest[0]
+		if !e.Admin.server(name) {
+			return adminDenied("MCP server")
+		}
+		target := rest[1]
+		isHTTP := kind == "http" || kind == "" && strings.Contains(target, "://")
+		var c mcp.Config
+		if isHTTP {
+			if len(rest) > 2 {
 				return errors.New("unexpected MCP URL arguments")
 			}
-			c = mcp.Config{URL: args[2]}
+			c = mcp.Config{URL: target}
+			if len(headers) > 0 {
+				c.Headers = headers
+			}
+		} else {
+			c = mcp.Config{Command: target, Args: rest[2:]}
+			if len(env) > 0 {
+				c.Env = env
+			}
 		}
 		if err := validateServer(name, c); err != nil {
 			return err
 		}
 		saved[name] = c
+		b, err := json.Marshal(saved)
+		if err != nil {
+			return err
+		}
+		return savePrivate(path, b)
+	}
+	if len(args) != 2 {
+		return errors.New("expected mcp add|remove|enable|disable NAME ...")
+	}
+	name := args[1]
+	if !e.Admin.server(name) {
+		return adminDenied("MCP server")
+	}
+	switch args[0] {
+	case "remove":
+		delete(saved, name)
+	case "enable", "disable":
+		c, ok := saved[name]
+		if !ok {
+			return errors.New("unknown saved MCP server")
+		}
+		c.Disabled = args[0] == "disable"
+		saved[name] = c
 	default:
-		return errors.New("expected mcp add NAME [--] URL|COMMAND [args...] or remove NAME")
+		return errors.New("expected mcp add|remove|enable|disable|list")
 	}
 	b, err := json.Marshal(saved)
 	if err != nil {

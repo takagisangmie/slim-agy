@@ -2,7 +2,7 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.7`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.5.32-slim.9`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
@@ -14,13 +14,13 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.7`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.9`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.04 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.97 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.65 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.45 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.69 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.31 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.19 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.92 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.71 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.94 MiB |
 
 ### macOS 与 Linux
 
@@ -72,7 +72,7 @@ slim-agy acp
 slim-agy
 ```
 
-使用 `--provider anthropic` 连接 Anthropic Messages 接口，或使用 `--provider openai` 连接兼容 Chat Completions 的服务。命令行参数优先，其后依次为环境变量（`AGY_PROVIDER`、`ANTHROPIC_*`、`OPENAI_*`、`DEEPSEEK_API_KEY`）、工作区配置和用户配置。
+使用 `--provider anthropic` 连接 Anthropic Messages 接口，使用 `--provider openai` 连接兼容 Chat Completions 的服务，或使用 `--provider responses` 连接 OpenAI Responses API（`/v1/responses`）。命令行参数（`-m`/`--model`、`-i`/`--prompt-interactive`、`--fork`、`--agent`、`--disable-slash-commands`）优先，其后依次为环境变量（`AGY_PROVIDER`、`ANTHROPIC_*`、`OPENAI_*`、`DEEPSEEK_API_KEY`）、工作区配置和用户配置。
 
 `auth login` 在终端关闭回显并原子写入 `.agy-clone/auth.json`。加上 `--global` 可写入用户目录。Windows 限制为当前用户访问，Unix 目录权限为 `0700`，文件权限为 `0600`。
 
@@ -89,7 +89,7 @@ slim-agy mcp list
 slim-agy mcp remove docs
 ```
 
-本地可执行程序前的 `--` 可以省略。命令行添加的服务保存在 `.agy-clone/mcp.json`。项目根目录的 `.mcp.json` 和 `--settings` 都支持设置环境变量。同名配置按 `--settings`、命令行保存的配置、项目配置的顺序取用。
+本地可执行程序前的 `--` 可以省略，也支持在 `<name>` 前传入 `-e KEY=VAL`、`-H "Header: Value"` 与 `-t stdio|http`，并可通过 `mcp enable NAME` / `mcp disable NAME` 启停服务。命令行添加的服务保存在 `.agy-clone/mcp.json`。项目根目录的 `.mcp.json` 和 `--settings` 都支持设置环境变量。同名配置按 `--settings`、命令行保存的配置、项目配置的顺序取用。
 
 ```json
 {
@@ -131,7 +131,7 @@ slim-agy mcp remove docs
 
 Anthropic Messages 请求最多标记三个 `cache_control: {"type":"ephemeral"}` 断点，分别位于系统文本、最后一个工具和最新用户消息中最后一个符合条件的内容块。后两个断点随请求增长而移动。带签名的思考块和已保存的历史保持不变。OpenAI 适配器继续使用原有的 Chat Completions 格式。
 
-Anthropic 和 OpenAI 兼容协议每次生成的输出上限均默认为 32,768 个词元。压缩上下文时会按配置的输出上限预留空间。可按优先级依次通过 `--max-tokens`、`AGY_MAX_TOKENS` 或 `--settings` 中的 `max_output_tokens` 设置。触及上限且没有完整的工具调用批次时，客户端最多自动续写两次。任意一个工具的参数被截断时，整批工具都不会执行。续写成功后合并文本和用量，超过次数仍被截断则明确报错。
+Anthropic、Chat Completions 与 Responses 协议每次生成的输出上限均默认为 131,072 个词元。压缩上下文时会按配置的输出上限预留空间。可按优先级依次通过 `--max-tokens`、`AGY_MAX_TOKENS` 或 `--settings` 中的 `max_output_tokens` 设置。触及上限且没有完整的工具调用批次时，客户端最多自动续写两次。任意一个工具的参数被截断时，整批工具都不会执行。续写成功后合并文本和用量，超过次数仍被截断则明确报错。
 
 ```sh
 slim-agy --max-tokens 8192 -p "检查测试"
@@ -149,16 +149,19 @@ slim-agy resume SESSION_ID
 
 `fork` 复制会话及工件，输出新会话编号，沿用原工作目录。如需隔离工作副本，使用 `workspace: "branch"` 派发子代理。`research` 用于只读调查，`self` 继承会话上下文，`define_subagent` 可定义自有角色。`swarm` 工具组提供任务分片、共享协作板、成员状态查询、切换模型和终止任务。
 
-会话首次启动时记录工作目录、操作系统、命令解释器、可读取的 Git 分支、规则正文与技能元数据。先读取 `~/.agy/rules/*.md`，再读取原有全局规则和工作区规则。每个范围内依次检查 `rules/`、`.agy/rules/`、`.antigravity/rules/`，最后加载 `GEMINI.md` 和 `AGENTS.md`。目录中的规则按文件名排序，超过 16 KiB 时优先移除较早加载的低优先级内容。修改规则后可用 `/clear` 开启新会话。
+会话首次启动时记录工作目录、操作系统、命令解释器、可读取的 Git 分支、规则正文与技能元数据。先读取 `~/.gemini/GEMINI.md` 与 `~/.agy/rules/*.md`，再读取全局规则和工作区规则。每个范围内依次检查 `rules/`、`.agents/rules/`、`.agent/rules/`、`.agy/rules/`、`.antigravity/rules/`，最后加载 `GEMINI.md` 和 `AGENTS.md`。目录中的规则按文件名排序，超过 16 KiB 时优先移除较早加载的低优先级内容。修改规则后可用 `/clear` 开启新会话。
 
 | 输入 | 用途 |
 |---|---|
 | `@src/main.go` 或 `@"含空格的路径"` | 在用户提示中展开获准读取的文件内容。 |
 | `!命令` | 直接运行本地命令，仍受显式审批规则、沙箱和计划模式限制。 |
-| `/rules`、`/skills`、`/mcp` | 查看已加载的规则路径、技能元数据与允许使用的服务名称。 |
+| `/rules`、`/skills`、`/mcp`、`/hooks`、`/permissions` | 查看已加载的规则路径、技能元数据、允许使用的服务名称、钩子与权限规则。 |
+| `/plugin [list\|install\|uninstall\|enable\|disable\|import\|validate]` | 管理本地插件（`plugin.json`、`.claude-plugin`、`.gemini-plugin`、`gemini-extension.json`），自动加载技能、规则、工作流、子代理、钩子与 MCP 配置。 |
+| `/teamwork`、`/boost`、`/review-agent`、`/grill-me`、`/learn`、`/goal` | 调用内置 Teamwork 多代理编排（支持 `[skip-interview]` 与 `/teamwork-*`）、Owl 深度代理（`deepcoder`/`deepinvestigator`）、只读代码审阅、逐分支需求访谈、规则/技能沉淀或持久 `/goal` 循环（`<!-- GOAL_COMPLETE -->`）。 |
+| `/btw <问题>`、`/copy [N\|btw]`、`/add-dir [目录]`、`/tasks`、`/memory`、`/rename`、`/thinking` | 在不污染主会话的前提下发起旁路提问、复制回复、附加工作目录、查看后台任务或记忆、重命名会话或切换推理强度。 |
 | `/steps`、`/artifacts`、`/artifacts task.md`、`/diff` | 查看步骤、列出或读取会话工件、查看文件改动。 |
-| `/usage`、`/cost`、`/context` | 在本地查看累计词元、未缓存输入、缓存读取、输出、缓存命中率和上下文大小。 |
-| `/mode [auto\|accept-edits\|plan]`、`/plan`、`/model`、`/swarm` | 查看或切换执行模式、模型和管理协作组。 |
+| `/usage`、`/cost`、`/context`、`/quota` | 在本地查看累计词元、未缓存输入、缓存读取、输出、缓存命中率和上下文大小。 |
+| `/mode [auto\|accept-edits\|plan]`、`/plan`、`/model`、`/swarm [status\|board]` | 查看或切换执行模式、按序号查看共享协作板和管理协作组。 |
 | `/help`、`/status`、`/history`、`/last`、`/branches` | 在本地查看命令、会话状态、用户消息、最近一批工具结果或会话分叉。未知命令会在本地提示建议，用 `//` 可发送以斜杠开头的正文。 |
 | `/export [path]` | 保存脱敏后的用户和助手正文，不覆盖已有文件。计划模式下禁用。 |
 | `/compact [focus]`、`/rewind [N]`、`/clear` | 指定可选的摘要重点并显示压缩前后消息数、撤销最近若干轮（默认一轮）或开始新会话。 |
@@ -237,5 +240,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.7` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.9` 对应上游 `1.5.32`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

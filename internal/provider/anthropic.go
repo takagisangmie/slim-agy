@@ -241,6 +241,7 @@ type Client struct {
 type apiError struct {
 	status            int
 	streamUnsupported bool
+	retryAfter        time.Duration
 }
 
 func PermanentRequestError(err error) bool {
@@ -396,37 +397,47 @@ func (c Client) Generate(ctx context.Context, r Request, delta func(string)) (Re
 				return Response{}, e
 			}
 			api--
+			delay := c.API.Backoff * time.Duration(c.API.Retries-api)
+			if errors.As(e, &ae) && ae.retryAfter > delay {
+				delay = ae.retryAfter
+			}
 			select {
 			case <-ctx.Done():
 				return Response{}, ctx.Err()
-			case <-time.After(c.API.Backoff * time.Duration(c.API.Retries-api)):
+			case <-time.After(delay):
 			}
 		}
 	}
 }
 func (r Request) Payload(format string) ([]byte, error) {
-	if format == "openai" {
+	switch format {
+	case "openai":
 		return json.Marshal(chatRequest(r))
+	case "responses":
+		return json.Marshal(responsesRequest(r))
 	}
 	return r.MarshalJSON()
 }
 func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Response, error) {
 	var res Response
-	openAI := c.Format == "openai"
+	bearer := c.Format == "openai" || c.Format == "responses"
 	data, e := r.Payload(c.Format)
 	if e != nil {
 		return res, e
 	}
 	target := strings.TrimSuffix(strings.TrimRight(c.BaseURL, "/"), "/v1") + "/v1/messages"
-	if openAI {
+	switch c.Format {
+	case "openai":
 		target = chatEndpoint(c.BaseURL)
+	case "responses":
+		target = responsesEndpoint(c.BaseURL)
 	}
 	req, e := http.NewRequestWithContext(ctx, "POST", target, bytes.NewReader(data))
 	if e != nil {
 		return res, errors.New("invalid endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if openAI {
+	if bearer {
 		if c.Key != "" {
 			req.Header.Set("Authorization", "Bearer "+c.Key)
 		}
@@ -447,6 +458,9 @@ func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Re
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		ae := apiError{status: resp.StatusCode}
+		if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
+			ae.retryAfter = min(30*time.Second, time.Duration(secs)*time.Second)
+		}
 		if resp.StatusCode == 400 && r.Stream {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			s := strings.ToLower(string(raw))
@@ -457,8 +471,12 @@ func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Re
 	}
 	rd := bufio.NewReader(resp.Body)
 	peek, _ := rd.Peek(1)
-	if openAI {
-		return readChat(rd, strings.Contains(resp.Header.Get("Content-Type"), "event-stream") || len(peek) > 0 && strings.ContainsRune("de:", rune(peek[0])), delta)
+	isSSE := strings.Contains(resp.Header.Get("Content-Type"), "event-stream") || len(peek) > 0 && strings.ContainsRune("de:", rune(peek[0]))
+	switch c.Format {
+	case "openai":
+		return readChat(rd, isSSE, delta)
+	case "responses":
+		return readResponses(rd, isSSE, delta)
 	}
 	if !strings.Contains(resp.Header.Get("Content-Type"), "event-stream") && (len(peek) == 0 || peek[0] != 'd' && peek[0] != 'e') {
 		if json.NewDecoder(rd).Decode(&res) != nil {
@@ -552,6 +570,9 @@ func stream(rd io.Reader, delta func(string)) (Response, error) {
 			}
 		case "message_delta":
 			res.Stop = ev.Delta.Stop
+			if ev.Usage.Input > 0 {
+				res.Usage.Input = ev.Usage.Input
+			}
 			if ev.Usage.CacheRead > 0 {
 				res.Usage.CacheRead = ev.Usage.CacheRead
 			}

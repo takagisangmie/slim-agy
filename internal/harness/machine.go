@@ -61,25 +61,39 @@ func (h *GeneratorHook) Before() error {
 
 type GoalStopHook func(string) bool
 
+const (
+	GoalCompleteMarker  = "<!-- GOAL_COMPLETE -->"
+	GoalCancelledMarker = "<!-- GOAL_CANCELLED -->"
+	DefaultGoalPrompt   = "Continue working toward your active /goal. Audit your changes, verify all requirements and tests, and continue until finished. Include <!-- GOAL_COMPLETE --> when completely done, or <!-- GOAL_CANCELLED --> if cancelled."
+)
+
 func NewGoalStopHook(goal string) GoalStopHook {
-	return func(s string) bool { return goal != "" && strings.Contains(s, goal) }
+	return func(s string) bool {
+		if strings.Contains(s, GoalCompleteMarker) || strings.Contains(s, GoalCancelledMarker) {
+			return true
+		}
+		return goal != "" && strings.Contains(s, goal)
+	}
 }
 
 type Machine struct {
-	Tools       tools.Registry
-	Compact     func(context.Context, []provider.Message) ([]provider.Message, error)
-	Generate    func(context.Context, []provider.Message) (provider.Response, error)
-	Save        func(string, any) error
-	Emit        func(Event)
-	Hooks       hooks.Hooks
-	Limit       *GeneratorHook
-	Goal        GoalStopHook
-	Status      CortexStepStatus
-	StopReason  int
-	last        string
-	repeat      int
-	disconnects int
-	mu          sync.Mutex
+	Tools                tools.Registry
+	Compact              func(context.Context, []provider.Message) ([]provider.Message, error)
+	Generate             func(context.Context, []provider.Message) (provider.Response, error)
+	Save                 func(string, any) error
+	Emit                 func(Event)
+	Hooks                hooks.Hooks
+	Limit                *GeneratorHook
+	Goal                 GoalStopHook
+	GoalLoop             bool
+	GoalMaxContinuations int
+	GoalResult           string // "complete", "cancelled", or ""
+	Status               CortexStepStatus
+	StopReason           int
+	last                 string
+	repeat               int
+	disconnects          int
+	mu                   sync.Mutex
 }
 
 func (m *Machine) event(s CortexStepStatus, n, t string, ids ...string) {
@@ -241,7 +255,29 @@ func (m *Machine) Advance(ctx context.Context, history []provider.Message) (fina
 			}
 		}
 		if len(calls) == 0 {
-			return res.Text(), nil
+			ans := res.Text()
+			if strings.Contains(ans, GoalCancelledMarker) {
+				m.GoalResult = "cancelled"
+				return ans, nil
+			}
+			if strings.Contains(ans, GoalCompleteMarker) || !m.GoalLoop || (m.Goal != nil && m.Goal(ans)) {
+				if strings.Contains(ans, GoalCompleteMarker) {
+					m.GoalResult = "complete"
+				}
+				return ans, nil
+			}
+			maxCont := m.GoalMaxContinuations
+			if maxCont <= 0 {
+				maxCont = 16
+			}
+			if m.Limit != nil && m.Limit.Count >= maxCont {
+				return ans, nil
+			}
+			if e = m.save("user", DefaultGoalPrompt); e != nil {
+				return "", e
+			}
+			history = append(history, provider.User(DefaultGoalPrompt))
+			continue
 		}
 		if fingerprint.String() == m.last {
 			m.repeat++

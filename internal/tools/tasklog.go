@@ -122,14 +122,18 @@ func (r *Runtime) taskResult(t *Task, propagateError bool) (Result, error) {
 	written, path := t.log.written, t.log.path
 	total := len(output)
 	t.mu.Unlock()
-	s := header + output[:min(total, ToolLimit)]
-	if len(s) > ToolLimit {
+	full := header + output
+	s := full[:min(len(full), ToolLimit)]
+	if len(full) > ToolLimit {
 		n := boundary(s, ToolLimit)
 		offset := max(0, n-len(header))
 		s = s[:n]
 		if written > offset {
 			s += fmt.Sprintf("\n[truncated %d bytes total, read_file Path=%s ByteOffset=%d]", total, path, offset)
+		} else {
+			s += fmt.Sprintf("\n[truncated %d bytes total; log flushing]", total)
 		}
+		s += tailPreview(full, n)
 	}
 	if written < total {
 		s += "\n[task log incomplete]"

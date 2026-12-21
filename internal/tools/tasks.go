@@ -370,10 +370,32 @@ func (r *Runtime) schedule(ctx context.Context, a Args) (Result, error) {
 		}
 	}
 	var condition string
-	if a.TimerCondition != "" {
-		condition, e = security.Resolve(r.Roots, filepath.Clean(a.TimerCondition), false)
-		if e != nil {
-			return Result{}, e
+	var msgCondition string
+	initialBoard := 0
+	if tc := strings.TrimSpace(a.TimerCondition); tc != "" && !strings.EqualFold(tc, "never") {
+		if strings.EqualFold(tc, "any") || cascade.ValidID(tc) && !strings.ContainsAny(tc, "/\\.") {
+			resolved, resErr := security.Resolve(r.Roots, filepath.Clean(tc), false)
+			if resErr == nil {
+				if _, stErr := os.Stat(resolved); stErr == nil {
+					condition = resolved
+				}
+			}
+			if condition == "" {
+				msgCondition = tc
+				if r.Team != nil {
+					r.Team.mu.Lock()
+					initialBoard = len(r.Team.Board)
+					r.Team.mu.Unlock()
+				}
+				if resErr == nil && !strings.EqualFold(tc, "any") {
+					condition = resolved
+				}
+			}
+		} else {
+			condition, e = security.Resolve(r.Roots, filepath.Clean(tc), false)
+			if e != nil {
+				return Result{}, e
+			}
 		}
 	}
 	t, run, finish := r.newTask(ctx, a.IsDaemon)
@@ -393,6 +415,24 @@ func (r *Runtime) schedule(ctx context.Context, a Args) (Result, error) {
 			alarm := time.NewTimer(delay)
 			for waiting := true; waiting; {
 				var check <-chan time.Time
+				var boardChanged <-chan struct{}
+				if msgCondition != "" && r.Team != nil {
+					r.Team.mu.Lock()
+					matched := false
+					for _, p := range r.Team.Board[initialBoard:] {
+						if strings.EqualFold(msgCondition, "any") && (p.To == "" || p.To == r.ID) || p.From == msgCondition {
+							matched = true
+							break
+						}
+					}
+					boardChanged = r.Team.changed
+					r.Team.mu.Unlock()
+					if matched {
+						alarm.Stop()
+						_, _ = io.WriteString(t, "TimerCondition met")
+						return
+					}
+				}
 				if condition != "" {
 					if _, e := os.Stat(condition); e == nil {
 						alarm.Stop()
@@ -406,6 +446,7 @@ func (r *Runtime) schedule(ctx context.Context, a Args) (Result, error) {
 					alarm.Stop()
 					err = run.Err()
 					return
+				case <-boardChanged:
 				case <-check:
 				case <-alarm.C:
 					waiting = false

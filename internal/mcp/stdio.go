@@ -21,11 +21,13 @@ import (
 )
 
 type Config struct {
-	URL     string            `json:"url,omitempty"`
-	Command string            `json:"command,omitempty"`
-	Args    []string          `json:"args,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Framing string            `json:"framing,omitempty"`
+	URL      string            `json:"url,omitempty"`
+	Command  string            `json:"command,omitempty"`
+	Args     []string          `json:"args,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Framing  string            `json:"framing,omitempty"`
+	Disabled bool              `json:"disabled,omitempty"`
 }
 
 const maxFrame = 16 << 20
@@ -301,7 +303,7 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 		return nil, err
 	}
 	if cfg.URL != "" {
-		return c.httpCall(ctx, cfg.URL, method, params)
+		return c.httpCall(ctx, cfg.URL, cfg.Headers, method, params)
 	}
 	if c.proc != nil {
 		select {

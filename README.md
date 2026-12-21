@@ -2,7 +2,7 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.32-slim.7`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
+**`slim-agy` (`1.5.32-slim.9`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
@@ -14,13 +14,13 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.5.32-slim.7`) |
+| Platform | CPU | Release Asset | Size (`v1.5.32-slim.9`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.04 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 8.97 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.65 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.45 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.69 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.31 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.19 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 9.92 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.71 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 8.94 MiB |
 
 ### macOS and Linux
 
@@ -72,7 +72,7 @@ slim-agy acp
 slim-agy
 ```
 
-Use `--provider anthropic` for Anthropic Messages or `--provider openai` for Chat Completions services such as OpenAI, DeepSeek, OpenRouter, Ollama, and vLLM. Command-line flags take precedence over environment variables (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`), followed by workspace and user profiles.
+Use `--provider anthropic` for Anthropic Messages, `--provider openai` for Chat Completions services (OpenAI, DeepSeek, OpenRouter, Ollama, vLLM), or `--provider responses` for the OpenAI Responses API (`/v1/responses`). Command-line flags (`-m`/`--model`, `-i`/`--prompt-interactive`, `--fork`, `--agent`, `--disable-slash-commands`) take precedence over environment variables (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`), followed by workspace and user profiles.
 
 `auth login` disables terminal echo and atomically writes `.agy-clone/auth.json`. Pass `--global` to store the file in your home directory. Windows restricts access to the current user. Unix uses `0700` directories and `0600` files.
 
@@ -89,7 +89,7 @@ slim-agy mcp list
 slim-agy mcp remove docs
 ```
 
-You can omit `--` before a local executable. The CLI saves entries in `.agy-clone/mcp.json`. Use a workspace `.mcp.json` or `--settings` to configure environment variables. For duplicate server names, `--settings` takes priority, followed by CLI entries and then the project file.
+You can omit `--` before a local executable, or pass `-e KEY=VAL`, `-H "Header: Value"`, and `-t stdio|http` before `<name>`. Use `mcp enable NAME` / `mcp disable NAME` to toggle saved entries. The CLI saves entries in `.agy-clone/mcp.json`. Use a workspace `.mcp.json` or `--settings` to configure environment variables. For duplicate server names, `--settings` takes priority, followed by CLI entries and then the project file.
 
 ```json
 {
@@ -131,7 +131,7 @@ The agent can call `load_tools` with `{"groups":["swarm","ask_question"]}`. Avai
 
 Anthropic Messages requests mark up to three locations with `cache_control: {"type":"ephemeral"}`. The markers go on the system text, the last tool, and the last eligible block of the newest user message. The latter two markers move as the request grows. Signed thinking blocks and stored history stay unchanged. The OpenAI adapter keeps its Chat Completions format.
 
-Set the output limit with `--max-tokens`, `AGY_MAX_TOKENS`, or `max_output_tokens` in `--settings`, in that order of precedence. Both Anthropic and OpenAI-compatible requests default to 32,768 output tokens per generation. Context compaction reserves space for the configured output limit. If the model reaches it without a complete tool batch, the client makes at most two continuation requests. A partial tool call invalidates the whole batch. Continued text and token counts are combined on success. Further truncation produces an error.
+Set the output limit with `--max-tokens`, `AGY_MAX_TOKENS`, or `max_output_tokens` in `--settings`, in that order of precedence. Anthropic, Chat Completions, and Responses requests all default to 131,072 output tokens per generation. Context compaction reserves space for the configured output limit. If the model reaches it without a complete tool batch, the client makes at most two continuation requests. A partial tool call invalidates the whole batch. Continued text and token counts are combined on success. Further truncation produces an error.
 
 ```sh
 slim-agy --max-tokens 8192 -p "Review the tests"
@@ -149,16 +149,19 @@ slim-agy resume SESSION_ID
 
 `fork` prints the new session ID and copies the conversation and artifacts. It shares the working directory. Use a subagent with `workspace: "branch"` for an isolated working copy. `research` delegates read-only investigation, `self` inherits conversation context, and `define_subagent` registers a custom role. The `swarm` group provides task sharding, a shared board, worker status, model switching, and cancellation.
 
-The first session snapshot records the working directory, OS, shell, Git branch when available, rule text, and skill metadata. At startup the agent reads `~/.agy/rules/*.md` first, followed by the existing global and workspace rules. Within each scope it checks `rules/`, `.agy/rules/` and `.antigravity/rules/` in that order, then `GEMINI.md` and `AGENTS.md`. Markdown entries are sorted and older, lower-priority entries are dropped first at the 16 KiB budget. Start a new session with `/clear` to pick up changed guidance.
+The first session snapshot records the working directory, OS, shell, Git branch when available, rule text, and skill metadata. At startup the agent reads `~/.gemini/GEMINI.md` and `~/.agy/rules/*.md` first, followed by global and workspace rules. Within each scope it checks `rules/`, `.agents/rules/`, `.agent/rules/`, `.agy/rules/` and `.antigravity/rules/` in that order, then `GEMINI.md` and `AGENTS.md`. Markdown entries are sorted and older, lower-priority entries are dropped first at the 16 KiB budget. Start a new session with `/clear` to pick up changed guidance.
 
 | Input | Effect |
 |---|---|
 | `@src/main.go` or `@"path with spaces"` | Expand a permitted file reference in a user prompt. |
 | `!command` | Run a local command directly, honoring explicit approval rules, sandbox restrictions, and plan mode. |
-| `/rules`, `/skills`, `/mcp` | Inspect rule sources, skill metadata, and allowed server names. |
+| `/rules`, `/skills`, `/mcp`, `/hooks`, `/permissions` | Inspect rule sources, skill metadata, allowed MCP servers, configured hooks, and active permission rules. |
+| `/plugin [list\|install\|uninstall\|enable\|disable\|import\|validate]` | Manage local plugins (`plugin.json`, `.claude-plugin`, `.gemini-plugin`, `gemini-extension.json`) loading skills, rules, workflows, agents, hooks, and MCP configs. |
+| `/teamwork`, `/boost`, `/review-agent`, `/grill-me`, `/learn`, `/goal` | Invoke built-in Teamwork multi-agent orchestration (supports `[skip-interview]` and `/teamwork-*`), Owl deepagent (`deepcoder`/`deepinvestigator`), read-only code review, branch-by-branch interview, skill/rule distillation, or persistent `/goal` loop (`<!-- GOAL_COMPLETE -->`). |
+| `/btw <question>`, `/copy [N\|btw]`, `/add-dir [dir]`, `/tasks`, `/memory`, `/rename`, `/thinking` | Ask side questions without mutating transcript, copy responses, manage workspace dirs, inspect background tasks or memory, rename session, or toggle thinking effort. |
 | `/steps`, `/artifacts`, `/artifacts task.md`, `/diff` | View the checklist, list or read session documents, and inspect file changes. |
-| `/usage`, `/cost`, `/context` | Inspect token totals, uncached input, cache reads, output, cache hit rate, and context size locally. |
-| `/mode [auto\|accept-edits\|plan]`, `/plan`, `/model`, `/swarm` | Inspect or change execution settings and manage workers. |
+| `/usage`, `/cost`, `/context`, `/quota` | Inspect token totals, uncached input, cache reads, output, cache hit rate, and context size locally. |
+| `/mode [auto\|accept-edits\|plan]`, `/plan`, `/model`, `/swarm [status\|board]` | Inspect or change execution settings, inspect sequential `#seq` board messages, and manage workers. |
 | `/help`, `/status`, `/history`, `/last`, `/branches` | Show commands, session state, user messages, the latest tool results or session forks locally. Unknown commands get a local suggestion. Use `//` for a literal leading slash. |
 | `/export [path]` | Save redacted user and assistant text without overwriting existing files. Disabled in plan mode. |
 | `/compact [focus]`, `/rewind [N]`, `/clear` | Summarize with optional guidance and show before/after message counts, undo recent turns (one by default), or start a fresh conversation. |
@@ -237,5 +240,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.7` tracks upstream `1.5.32`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.9` tracks upstream `1.5.32`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

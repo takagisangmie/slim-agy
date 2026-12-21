@@ -40,11 +40,16 @@ func (r *Runtime) searchFiles(ctx context.Context, base string, a Args, regex bo
 	var re *regexp.Regexp
 	var err error
 	if regex {
-		re, err = regexp.Compile(query)
+		pattern := query
+		if a.CaseInsensitive {
+			pattern = "(?i)" + pattern
+		}
+		re, err = regexp.Compile(pattern)
 		if err != nil {
 			return nil, err
 		}
 	}
+	queryLower := strings.ToLower(query)
 	include, err := filters(base, a.Includes)
 	if err != nil {
 		return nil, err
@@ -91,6 +96,13 @@ func (r *Runtime) searchFiles(ctx context.Context, base string, a Args, regex bo
 			return nil
 		}
 		if d.IsDir() {
+			if a.MaxDepth > 0 && path != base {
+				if rel, rErr := filepath.Rel(base, path); rErr == nil {
+					if strings.Count(filepath.ToSlash(rel), "/")+1 >= a.MaxDepth {
+						return fs.SkipDir
+					}
+				}
+			}
 			ignored[path] = append(append([]pathPattern{}, parent...), r.ignore(path)...)
 			return nil
 		}
@@ -121,7 +133,7 @@ func (r *Runtime) searchFiles(ctx context.Context, base string, a Args, regex bo
 		}
 		if rgErr == nil {
 			var hits map[string][]string
-			hits, rgErr = rgSearch(ctx, rg, query, content, regex, n)
+			hits, rgErr = rgSearch(ctx, rg, query, content, regex, n, a.CaseInsensitive)
 			if rgErr == nil {
 				for p, lines := range hits {
 					matches[p] = lines
@@ -141,7 +153,15 @@ func (r *Runtime) searchFiles(ctx context.Context, base string, a Args, regex bo
 				lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 				last := -1
 				for i, line := range lines {
-					if regex && !re.MatchString(line) || !regex && !strings.Contains(line, query) {
+					hit := false
+					if regex {
+						hit = re.MatchString(line)
+					} else if a.CaseInsensitive {
+						hit = strings.Contains(strings.ToLower(line), queryLower)
+					} else {
+						hit = strings.Contains(line, query)
+					}
+					if !hit {
 						continue
 					}
 					for j := max(0, i-n, last+1); j <= min(len(lines)-1, i+n); j++ {
@@ -183,7 +203,7 @@ func rejectDirectory(name string) bool {
 	return false
 }
 
-func rgSearch(ctx context.Context, exe, query string, paths []string, regex bool, contextLines int) (map[string][]string, error) {
+func rgSearch(ctx context.Context, exe, query string, paths []string, regex bool, contextLines int, caseInsensitive bool) (map[string][]string, error) {
 	if strings.ContainsAny(query, "\r\n") {
 		return nil, errors.New("literal multiline query")
 	}
@@ -197,6 +217,9 @@ func rgSearch(ctx context.Context, exe, query string, paths []string, regex bool
 			n++
 		}
 		args := []string{"--no-config", "--text", "--encoding", "none", "--json", "-C", strconv.Itoa(contextLines)}
+		if caseInsensitive {
+			args = append(args, "-i")
+		}
 		if !regex {
 			args = append(args, "--fixed-strings")
 		}

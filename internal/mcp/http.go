@@ -27,7 +27,7 @@ type httpSession struct {
 	seq          int
 }
 
-func (h *httpSession) post(ctx context.Context, url, method string, params object, proxy *security.Proxy) (json.RawMessage, error) {
+func (h *httpSession) post(ctx context.Context, url string, headers map[string]string, method string, params object, proxy *security.Proxy) (json.RawMessage, error) {
 	body := object{"jsonrpc": "2.0", "method": method}
 	if params != nil {
 		body["params"] = params
@@ -44,6 +44,9 @@ func (h *httpSession) post(ctx context.Context, url, method string, params objec
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
 	if err != nil {
 		return nil, errors.New("invalid MCP endpoint")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -138,11 +141,11 @@ func (h *httpSession) post(ctx context.Context, url, method string, params objec
 	}
 	return decode(b)
 }
-func (c *Client) httpCall(ctx context.Context, url, method string, params object) (json.RawMessage, error) {
+func (c *Client) httpCall(ctx context.Context, url string, headers map[string]string, method string, params object) (json.RawMessage, error) {
 	h := &c.http
 	if !h.ready {
 		*h = httpSession{}
-		raw, err := h.post(ctx, url, "initialize", initializeParams(), c.Proxy)
+		raw, err := h.post(ctx, url, headers, "initialize", initializeParams(), c.Proxy)
 		if err != nil {
 			c.state.Store("initialization failed")
 			if strings.Contains(err.Error(), "authorization required") {
@@ -158,13 +161,13 @@ func (c *Client) httpCall(ctx context.Context, url, method string, params object
 			return nil, errors.New("MCP initialize: missing protocolVersion")
 		}
 		h.protocol = info.ProtocolVersion
-		if _, err = h.post(ctx, url, "notifications/initialized", nil, c.Proxy); err != nil {
+		if _, err = h.post(ctx, url, headers, "notifications/initialized", nil, c.Proxy); err != nil {
 			return nil, fmt.Errorf("MCP notifications/initialized: %w", err)
 		}
 		c.connected(info.Capabilities)
 		h.ready = true
 	}
-	data, err := h.post(ctx, url, method, params, c.Proxy)
+	data, err := h.post(ctx, url, headers, method, params, c.Proxy)
 	if err != nil {
 		var rpc *rpcError
 		if !errors.As(err, &rpc) {

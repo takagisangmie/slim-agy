@@ -49,7 +49,28 @@ func (r *Runtime) limitBytes(s string, limit int) (Result, error) {
 		return Result{}, e
 	}
 	n := boundary(s, limit)
-	return text(s[:n] + fmt.Sprintf("\n[truncated %d bytes total, read_file Path=%s ByteOffset=%d]", len(s), filepath.ToSlash(name), n)), nil
+	msg := s[:n] + fmt.Sprintf("\n[truncated %d bytes total, read_file Path=%s ByteOffset=%d]", len(s), filepath.ToSlash(name), n)
+	if limit == ToolLimit {
+		msg += tailPreview(s, n)
+	}
+	return text(msg), nil
+}
+func tailPreview(s string, headEnd int) string {
+	const tailMax = 512
+	if len(s) <= headEnd+tailMax {
+		return ""
+	}
+	start := len(s) - tailMax
+	if start < headEnd {
+		start = headEnd
+	}
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	if start >= len(s) {
+		return ""
+	}
+	return "\n[tail]\n" + s[start:]
 }
 func boundary(s string, n int) int {
 	for n > 0 && n < len(s) && !utf8.RuneStart(s[n]) {
@@ -136,17 +157,31 @@ func applyHunks(src string, edits []Hunk) ([]byte, string, error) {
 	if len(edits) == 0 {
 		return nil, "", errors.New("no edits")
 	}
-	type span struct{ start, end, index int }
+	type span struct {
+		start, end, index int
+		replacement       string
+	}
 	var all []span
 	problems := make([]string, len(edits))
+	hasCRLF := strings.Contains(src, "\r\n")
 	for k, h := range edits {
 		if h.Target == "" {
 			problems[k] = "empty target"
 			continue
 		}
+		target, replacement := h.Target, h.Replacement
+		if hasCRLF && !strings.Contains(target, "\r\n") && strings.Contains(target, "\n") && !strings.Contains(src, target) {
+			crlfTarget := strings.ReplaceAll(target, "\n", "\r\n")
+			if strings.Contains(src, crlfTarget) {
+				target = crlfTarget
+				if !strings.Contains(replacement, "\r\n") {
+					replacement = strings.ReplaceAll(replacement, "\n", "\r\n")
+				}
+			}
+		}
 		first := len(all)
 		for pos := 0; pos < len(src); {
-			i := strings.Index(src[pos:], h.Target)
+			i := strings.Index(src[pos:], target)
 			if i < 0 {
 				break
 			}
@@ -156,7 +191,7 @@ func applyHunks(src string, edits []Hunk) ([]byte, string, error) {
 				all = all[:first]
 				break
 			}
-			all = append(all, span{i, i + len(h.Target), k})
+			all = append(all, span{i, i + len(target), k, replacement})
 			pos = i + 1
 		}
 		if first == len(all) && problems[k] == "" {
@@ -187,7 +222,7 @@ func applyHunks(src string, edits []Hunk) ([]byte, string, error) {
 	last := 0
 	for _, s := range all {
 		out.WriteString(src[last:s.start])
-		out.WriteString(edits[s.index].Replacement)
+		out.WriteString(s.replacement)
 		last = s.end
 	}
 	out.WriteString(src[last:])

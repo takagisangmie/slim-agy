@@ -97,7 +97,11 @@ func chatRequest(r Request) any {
 			case "thinking":
 				m.Reasoning += b.Thinking
 			case "tool_use":
-				m.Calls = append(m.Calls, chatCall{Type: "function", ID: b.ID, Function: chatFunction{b.Name, string(b.Input)}})
+				args := string(b.Input)
+				if strings.TrimSpace(args) == "" {
+					args = "{}"
+				}
+				m.Calls = append(m.Calls, chatCall{Type: "function", ID: b.ID, Function: chatFunction{b.Name, args}})
 			case "tool_result":
 				flush()
 				messages = append(messages, chatMessage{Role: "tool", CallID: b.ToolUseID, Content: b.Content})

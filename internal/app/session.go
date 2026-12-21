@@ -3,15 +3,22 @@ package app
 import (
 	"agy/internal/acp"
 	"agy/internal/cascade"
+	"agy/internal/custom"
 	"agy/internal/harness"
 	"agy/internal/hooks"
+	"agy/internal/mcp"
+	"agy/internal/plugins"
 	"agy/internal/provider"
 	"agy/internal/security"
+	"agy/internal/skills"
 	"agy/internal/tools"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -98,6 +105,7 @@ type Engine struct {
 	Grants   security.PermissionGrantStore
 	Ask      func(string) (string, error)
 	Log      func(string)
+	LastBTW  string
 	mu       sync.Mutex
 	sessions map[string]*tools.Runtime
 	headers  map[string]environment
@@ -340,6 +348,185 @@ func (e *Engine) compact(ctx context.Context, id string, focus ...string) error 
 	}
 	return e.Manager.Store.Append(id, "checkpoint", c)
 }
+func (e *Engine) applyPluginAssets(r *tools.Runtime) plugins.ActiveAssets {
+	assets := plugins.LoadActiveAssets(e.State, e.Roots)
+	for _, a := range assets.Agents {
+		r.Team.Definitions[a.Name] = tools.Definition{
+			Name:                a.Name,
+			Description:         a.Description,
+			SystemPrompt:        a.SystemPrompt,
+			EnableWriteTools:    a.EnableWriteTools,
+			EnableSubagentTools: a.EnableSubagentTools,
+			EnableMCPTools:      a.EnableMCPTools,
+			Hidden:              a.Hidden,
+		}
+	}
+	if len(assets.MCPServers) > 0 {
+		if r.LocalServers == nil {
+			r.LocalServers = map[string]mcp.Config{}
+		}
+		if r.Remote == nil {
+			r.Remote = map[string]string{}
+		}
+		if r.MCPServers == nil {
+			r.MCPServers = map[string]string{}
+		}
+		for k, v := range assets.MCPServers {
+			if _, exists := r.LocalServers[k]; !exists && v.Command != "" {
+				r.LocalServers[k] = v
+			}
+			if _, exists := r.Remote[k]; !exists {
+				target := v.URL
+				if target == "" {
+					target = "stdio:" + v.Command
+				}
+				r.Remote[k] = target
+				r.MCPServers[k] = target
+			}
+		}
+	}
+	return assets
+}
+
+func (e *Engine) discoverAllSkills(id string) []skills.Skill {
+	var all []skills.Skill
+	seen := map[string]bool{}
+	for _, root := range e.Roots {
+		for _, s := range skills.Discover(root) {
+			if !seen[s.Name] {
+				seen[s.Name] = true
+				all = append(all, s)
+			}
+		}
+	}
+	for _, s := range plugins.LoadActiveAssets(e.State, e.Roots).Skills {
+		if !seen[s.Name] {
+			seen[s.Name] = true
+			all = append(all, s)
+		}
+	}
+	for _, s := range custom.BuiltinSkills() {
+		if !seen[s.Name] {
+			seen[s.Name] = true
+			all = append(all, s)
+		}
+	}
+	_ = id
+	return all
+}
+
+func (e *Engine) sessionGoal(id string) (bool, string) {
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		return false, ""
+	}
+	active := false
+	task := ""
+	for _, st := range steps {
+		switch st.Role {
+		case "fork":
+			// Forked sessions do not inherit active /goal state from source.
+			active = false
+			task = ""
+		case "goal_state":
+			var gs struct {
+				Active bool   `json:"active"`
+				Task   string `json:"task"`
+			}
+			if json.Unmarshal(st.Content, &gs) == nil {
+				active = gs.Active
+				task = gs.Task
+			}
+		}
+	}
+	return active, task
+}
+
+func (e *Engine) sessionTitle(id string) string {
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		return ""
+	}
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Role == "title" {
+			var title string
+			if json.Unmarshal(steps[i].Content, &title) == nil {
+				return title
+			}
+		}
+	}
+	return ""
+}
+
+func (e *Engine) lastAssistantResponse(id string, nth int) (string, error) {
+	if nth <= 0 {
+		nth = 1
+	}
+	steps, err := e.Manager.Store.Load(id)
+	if err != nil {
+		return "", err
+	}
+	found := 0
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Role != "assistant" {
+			continue
+		}
+		var answer provider.Response
+		if json.Unmarshal(steps[i].Content, &answer.Content) != nil {
+			continue
+		}
+		txt := strings.TrimSpace(answer.Text())
+		if txt == "" {
+			continue
+		}
+		found++
+		if found == nth {
+			return security.MaskSecrets(txt), nil
+		}
+	}
+	return "", errors.New("no assistant response found")
+}
+
+func (e *Engine) btw(ctx context.Context, id, question string, out io.Writer) error {
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return errors.New("Usage: /btw <question>")
+	}
+	r := e.runtime(id)
+	history, err := e.restore(id, nil)
+	if err != nil {
+		return err
+	}
+	env, err := e.environment(r)
+	if err != nil {
+		return err
+	}
+	sys, err := harness.Render("system", harness.Mixins{
+		Skills: env.Skills, Root: env.Root, OS: env.OS, Shell: env.Shell, Branch: env.Branch,
+		Overrides: strings.TrimSpace(e.Config.SystemPrompt + "\nAnswer the user's side question directly using current context. Do not mutate files or claim edits."),
+		Rules:     env.Rules, NonInteractive: true, Effort: e.Effort,
+	})
+	if err != nil {
+		return err
+	}
+	msgs := append(slices.Clone(history), provider.User(question))
+	req := provider.Request{
+		System:       sys,
+		Model:        e.Model,
+		MaxTokens:    e.Config.MaxOutputTokens,
+		Messages:     msgs,
+		OutputConfig: outputConfig(e.Effort),
+	}
+	res, err := e.Client.Generate(ctx, req, nil)
+	if err != nil {
+		return err
+	}
+	ans := security.MaskSecrets(res.Text())
+	e.LastBTW = ans
+	fmt.Fprintf(out, "[btw] %s\n", plain(ans))
+	return nil
+}
+
 func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt string, emit func(string, string)) (answer string, err error) {
 	id := r.ID
 	ctx, release, err := e.Manager.AcquireExecution(parent, id, parentID)
@@ -404,12 +591,34 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	r.Authorize = func(name string, a tools.Args) error { return e.authorize(&plan, name, a) }
 	e.bindAgents(r)
+	assets := e.applyPluginAssets(r)
 	env, err := e.environment(r)
 	if err != nil {
 		return "", err
 	}
+	goalActive, _ := e.sessionGoal(id)
+	if parentID == "" && !e.DisableSlash {
+		allSkills := e.discoverAllSkills(id)
+		wfs := custom.DiscoverWorkflows(e.Roots, assets.WorkflowDirs)
+		if exp, ok := custom.ExpandPrompt(prompt, custom.ExpandOptions{Skills: allSkills, Workflows: wfs}); ok {
+			prompt = exp.Prompt
+			if exp.GoalActive {
+				goalActive = true
+				_ = r.Record("goal_state", map[string]any{"active": true, "task": exp.GoalTask})
+			}
+		}
+	}
 	reg := r.Registry()
-	h := hooks.Hooks{Events: cfg.Hooks}
+	mergedHooks := maps.Clone(cfg.Hooks)
+	if e.Admin.feature("hooks") && len(assets.Hooks) > 0 {
+		if mergedHooks == nil {
+			mergedHooks = map[string][]hooks.Handler{}
+		}
+		for ev, list := range assets.Hooks {
+			mergedHooks[ev] = append(mergedHooks[ev], list...)
+		}
+	}
+	h := hooks.Hooks{Events: mergedHooks}
 	h.Prompt = func(c context.Context, p, input string) (string, error) {
 		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, OutputConfig: outputConfig(e.Effort), System: p, MaxTokens: cfg.MaxOutputTokens, Messages: []provider.Message{provider.User(input)}}, nil)
 		if err == nil {
@@ -459,12 +668,12 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		}
 	}()
 	w := cfg.Window
-	if w == 0 {
-		w = 500000
+	if w <= 0 {
+		w = harness.DefaultContextWindow
 	}
 	limit := harness.MaxTokenLimit(w, cfg.MaxOutputTokens, cfg.MaxTokenLimit)
 	history = harness.CompactUnderPressure(history, w)
-	if b, _ := json.Marshal(history); limit > 0 && len(history) > 0 && (len(b)+3)/4 >= limit {
+	if limit > 0 && len(history) > 0 && harness.EstimateTokens(history) >= limit {
 		if err = e.compact(ctx, id); err == nil {
 			history, err = e.history(id)
 			if err != nil {
@@ -485,16 +694,29 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	msg.Content = append(msg.Content, images...)
 	history = append(history, msg)
 	overrides := cfg.SystemPrompt
-	if r.Permissions != nil {
+	if e.Agent != "" {
+		if def, ok := r.Team.Definitions[e.Agent]; ok {
+			if def.SystemPrompt != "" {
+				overrides = strings.TrimSpace(def.SystemPrompt + "\n" + overrides)
+			}
+			if r.Permissions == nil {
+				d := def
+				r.Permissions = &d
+				reg = r.Registry()
+			}
+		} else {
+			overrides = strings.TrimSpace("Agent profile: " + e.Agent + "\n" + overrides)
+		}
+	}
+	if r.Permissions != nil && e.Agent == "" {
 		overrides += "\n" + r.Permissions.SystemPrompt
 	}
 	rules := env.Rules
-	machine := harness.Machine{Tools: reg, Save: r.Record, Hooks: h, Goal: harness.NewGoalStopHook(cfg.Goal), Limit: harness.NewMaxGeneratorInvocationsHook()}
+	machine := harness.Machine{Tools: reg, Save: r.Record, Hooks: h, Goal: harness.NewGoalStopHook(cfg.Goal), GoalLoop: goalActive, Limit: harness.NewMaxGeneratorInvocationsHook()}
 	var lastCompactLen int
 	machine.Compact = func(c context.Context, msgs []provider.Message) ([]provider.Message, error) {
 		msgs = harness.CompactUnderPressure(msgs, w)
-		b, _ := json.Marshal(msgs)
-		if limit > 0 && len(msgs) > 3 && (len(b)+3)/4 >= limit && len(msgs) > lastCompactLen+2 {
+		if limit > 0 && len(msgs) > 3 && harness.EstimateTokens(msgs) >= limit && len(msgs) > lastCompactLen+2 {
 			if cerr := e.compact(c, id); cerr == nil {
 				if next, herr := e.history(id); herr == nil && len(next) > 0 {
 					lastCompactLen = len(next)
@@ -549,6 +771,9 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		return res, err
 	}
 	answer, err = machine.Advance(ctx, history)
+	if err == nil && machine.GoalResult != "" {
+		_ = r.Record("goal_state", map[string]any{"active": false, "status": machine.GoalResult})
+	}
 	answer = security.MaskSecrets(answer)
 	if err == nil && e.Schema != "" && parentID == "" {
 		err = Validate(e.Schema, answer)

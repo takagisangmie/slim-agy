@@ -2,15 +2,20 @@ package tools
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/custom"
 	"agy/internal/provider"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const DefaultDepth = 10
@@ -26,8 +31,8 @@ func CheckDepth(depth, limit int) error {
 }
 
 type Definition struct {
-	Name, Description, SystemPrompt                       string
-	EnableWriteTools, EnableSubagentTools, EnableMCPTools bool
+	Name, Description, SystemPrompt                               string
+	EnableWriteTools, EnableSubagentTools, EnableMCPTools, Hidden bool
 }
 
 func (d Definition) Allows(name string) bool {
@@ -53,20 +58,126 @@ type Member struct {
 	Coordinator              bool
 	cancel                   context.CancelFunc
 }
-type Post struct{ From, To, Channel, Message string }
+type Post struct {
+	Seq      int      `json:"seq"`
+	Time     string   `json:"time,omitempty"`
+	From     string   `json:"from,omitempty"`
+	To       string   `json:"to,omitempty"`
+	Channel  string   `json:"channel,omitempty"`
+	Mentions []string `json:"mentions,omitempty"`
+	Message  string   `json:"message"`
+}
 type Team struct {
 	Title, CoordinatorID string
 
 	mu          sync.Mutex
+	NextSeq     int
 	Definitions map[string]Definition
 	Members     map[string]*Member
 	Board       []Post
+	BoardFile   string
 	changed     chan struct{}
 	LiveCap     int
 }
 
 func NewTeam() *Team {
-	return &Team{Definitions: map[string]Definition{}, Members: map[string]*Member{}, changed: make(chan struct{})}
+	defs := map[string]Definition{}
+	for k, spec := range custom.BuiltinAgents() {
+		defs[k] = Definition{
+			Name:                spec.Name,
+			Description:         spec.Description,
+			SystemPrompt:        spec.SystemPrompt,
+			EnableWriteTools:    spec.EnableWriteTools,
+			EnableSubagentTools: spec.EnableSubagentTools,
+			EnableMCPTools:      spec.EnableMCPTools,
+			Hidden:              spec.Hidden,
+		}
+	}
+	return &Team{Definitions: defs, Members: map[string]*Member{}, changed: make(chan struct{})}
+}
+
+var mentionPattern = regexp.MustCompile(`@([a-zA-Z0-9][a-zA-Z0-9._-]*)`)
+
+func extractMentions(msg string) []string {
+	matches := mentionPattern.FindAllStringSubmatch(msg, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range matches {
+		if !seen[m[1]] {
+			seen[m[1]] = true
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+func (t *Team) appendPost(r *Runtime, p Post) {
+	t.NextSeq++
+	p.Seq = t.NextSeq
+	if p.Time == "" {
+		p.Time = time.Now().UTC().Format(time.RFC3339)
+	}
+	if p.Channel == "" && p.To == "" {
+		p.Channel = "main"
+	}
+	p.Channel = strings.TrimPrefix(p.Channel, "#")
+	if len(p.Mentions) == 0 {
+		p.Mentions = extractMentions(p.Message)
+	}
+	t.Board = append(t.Board, p)
+	if t.BoardFile == "" && r != nil && r.State != "" {
+		coord := t.CoordinatorID
+		if coord == "" {
+			coord = r.ID
+		}
+		t.BoardFile = filepath.Join(r.State, "boards", coord+".jsonl")
+	}
+	if t.BoardFile != "" {
+		if err := os.MkdirAll(filepath.Dir(t.BoardFile), 0700); err == nil {
+			if b, err := json.Marshal(p); err == nil {
+				if f, err := os.OpenFile(t.BoardFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+					_, _ = f.Write(append(b, '\n'))
+					_ = f.Close()
+				}
+			}
+		}
+	}
+}
+
+func (t *Team) matchesSelf(id string, p Post) bool {
+	if p.To == id {
+		return true
+	}
+	var selfName string
+	if m := t.Members[id]; m != nil {
+		selfName = m.Name
+	}
+	for _, mention := range p.Mentions {
+		if mention == id || (selfName != "" && strings.EqualFold(mention, selfName)) {
+			return true
+		}
+		if t.CoordinatorID == id && mention == "coordinator" {
+			return true
+		}
+	}
+	return false
+}
+
+// PublicAgentNames returns non-hidden defined agent names for /agents and CLI listing.
+func (t *Team) PublicAgentNames() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var names []string
+	for k, d := range t.Definitions {
+		if !d.Hidden {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 func (t *Team) signal() { close(t.changed); t.changed = make(chan struct{}) }
 func CheckLiveWorkerCap(members map[string]*Member, cap, n int) error {
@@ -267,9 +378,18 @@ func (r *Runtime) agents(ctx context.Context, name string, a Args) (Result, erro
 			t.signal()
 			defer func() { t.mu.Lock(); m.waiting = false; t.signal(); t.mu.Unlock() }()
 		}
+		waitBoard := a.Since > 0 || a.MentionsOnly
 		t.mu.Unlock()
 		for {
 			t.mu.Lock()
+			if waitBoard {
+				for _, p := range t.Board {
+					if p.Seq > a.Since && (!a.MentionsOnly || t.matchesSelf(r.ID, p)) && (p.To == "" || p.To == r.ID || p.From == r.ID) {
+						t.mu.Unlock()
+						goto waited
+					}
+				}
+			}
 			live := false
 			for id, m := range t.Members {
 				if id != r.ID && (!m.waiting || t.CoordinatorID == r.ID) && m.Status == "RUNNING" && !m.Coordinator {
@@ -287,6 +407,7 @@ func (r *Runtime) agents(ctx context.Context, name string, a Args) (Result, erro
 			case <-ch:
 			}
 		}
+	waited:
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -300,32 +421,106 @@ func (r *Runtime) agents(ctx context.Context, name string, a Args) (Result, erro
 		t.Definitions[a.Name] = a.Definition
 		return text("defined " + a.Name), nil
 	case "post_message", "send_message":
-		if name == "send_message" && t.Members[a.To] == nil {
+		if name == "send_message" && a.To == "@children" {
+			sent := 0
+			for _, m := range t.Members {
+				if m.parent == r.ID && m.Status == "RUNNING" {
+					t.appendPost(r, Post{From: r.ID, To: m.ID, Channel: a.Channel, Message: a.Message})
+					sent++
+				}
+			}
+			t.signal()
+			return text(fmt.Sprintf("posted to %d active child(ren)", sent)), nil
+		}
+		if name == "send_message" && t.Members[a.To] == nil && a.To != t.CoordinatorID {
 			return Result{}, errors.New("unknown recipient")
 		}
-		t.Board = append(t.Board, Post{r.ID, a.To, a.Channel, a.Message})
+		t.appendPost(r, Post{From: r.ID, To: a.To, Channel: a.Channel, Message: a.Message})
+		seq := t.NextSeq
 		t.signal()
-		return text("posted"), nil
+		return text(fmt.Sprintf("posted #%d", seq)), nil
 	case "read_board":
+		reqChan := strings.TrimPrefix(a.Channel, "#")
 		var posts []Post
 		for _, p := range t.Board {
-			if (a.Channel == "" || a.Channel == p.Channel) && (p.To == "" || p.To == r.ID || p.From == r.ID) {
+			if reqChan != "" && reqChan != p.Channel {
+				continue
+			}
+			if a.Since > 0 && p.Seq <= a.Since {
+				continue
+			}
+			if len(a.Seqs) > 0 && !slices.Contains(a.Seqs, p.Seq) {
+				continue
+			}
+			if a.MentionsOnly && !t.matchesSelf(r.ID, p) {
+				continue
+			}
+			if p.To == "" || p.To == r.ID || p.From == r.ID {
 				posts = append(posts, p)
 			}
 		}
+		if a.Limit > 0 && len(posts) > a.Limit {
+			posts = posts[len(posts)-a.Limit:]
+		}
 		return r.limit(encode(posts))
 	}
-	if a.Action == "kill" || a.Action == "cancel" {
-		m := t.Members[a.AgentID]
-		if m == nil || m.Coordinator {
-			return Result{}, errors.New("unknown worker")
+	switch a.Action {
+	case "list":
+		filtered := map[string]*Member{}
+		for id, m := range t.Members {
+			if m.parent == r.ID {
+				filtered[id] = m
+			}
 		}
-		if m.Status == "RUNNING" {
-			m.Status = "KILLED"
-			m.cancel()
-			r.Manager.CancelTree(m.ID)
-			t.signal()
+		return r.limit(encode(filtered))
+	case "list_peers":
+		parent := ""
+		if self := t.Members[r.ID]; self != nil {
+			parent = self.parent
 		}
+		filtered := map[string]*Member{}
+		for id, m := range t.Members {
+			if id != r.ID && parent != "" && m.parent == parent {
+				filtered[id] = m
+			}
+		}
+		return r.limit(encode(filtered))
+	case "kill_all":
+		for _, m := range t.Members {
+			if !m.Coordinator && m.Status == "RUNNING" {
+				m.Status = "KILLED"
+				if m.cancel != nil {
+					m.cancel()
+				}
+				r.Manager.CancelTree(m.ID)
+			}
+		}
+		t.signal()
+		return r.limit(encode(t.Members))
+	case "kill", "cancel":
+		targets := a.ConversationIds
+		if len(targets) == 0 && a.AgentID != "" {
+			targets = []string{a.AgentID}
+		}
+		if len(targets) == 0 {
+			return Result{}, errors.New("missing agent or conversation ID")
+		}
+		for _, target := range targets {
+			m := t.Members[target]
+			if m == nil || m.Coordinator {
+				return Result{}, errors.New("unknown worker")
+			}
+			if m.Status == "RUNNING" {
+				m.Status = "KILLED"
+				m.cancel()
+				r.Manager.CancelTree(m.ID)
+			}
+		}
+		t.signal()
+		if len(targets) == 1 {
+			return r.limit(encode(t.Members[targets[0]]))
+		}
+		return r.limit(encode(t.Members))
 	}
 	if a.AgentID != "" {
 		if t.Members[a.AgentID] == nil {

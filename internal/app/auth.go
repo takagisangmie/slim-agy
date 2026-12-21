@@ -29,6 +29,13 @@ func first(values ...string) string {
 	}
 	return ""
 }
+func looksResponses(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(u.Path, "/responses")
+}
 func looksOpenAI(base string) bool {
 	u, err := url.Parse(base)
 	if err != nil {
@@ -76,8 +83,12 @@ func readAuth(state string, global bool) (credentials, error) {
 	if json.Unmarshal(raw, &c) != nil {
 		return credentials{}, errors.New("invalid auth.json")
 	}
-	if c.Provider == "" && looksOpenAI(c.BaseURL) {
-		c.Provider = "openai"
+	if c.Provider == "" {
+		if looksResponses(c.BaseURL) {
+			c.Provider = "responses"
+		} else if looksOpenAI(c.BaseURL) {
+			c.Provider = "openai"
+		}
 	}
 	c.Provider = first(c.Provider, "anthropic")
 	c.Source = "workspace"
@@ -110,8 +121,11 @@ func resolveAuth(o Options, state string) (credentials, error) {
 	anth, open, deep := env("ANTHROPIC_API_KEY"), env("OPENAI_API_KEY"), env("DEEPSEEK_API_KEY")
 	format := first(o.Provider, env("AGY_PROVIDER"))
 	if format == "" {
+		candidateURL := first(o.BaseURL, env("OPENAI_BASE_URL"), env("ANTHROPIC_BASE_URL"))
 		switch {
-		case looksOpenAI(first(o.BaseURL, env("OPENAI_BASE_URL"), env("ANTHROPIC_BASE_URL"))), anth == "" && first(open, deep) != "":
+		case looksResponses(candidateURL):
+			format = "responses"
+		case looksOpenAI(candidateURL), anth == "" && first(open, deep) != "":
 			format = "openai"
 		case anth != "":
 			format = "anthropic"
@@ -121,12 +135,12 @@ func resolveAuth(o Options, state string) (credentials, error) {
 			format = "anthropic"
 		}
 	}
-	if format != "openai" && format != "anthropic" {
-		return credentials{}, errors.New("provider must be anthropic or openai")
+	if format != "openai" && format != "anthropic" && format != "responses" {
+		return credentials{}, errors.New("provider must be anthropic, openai or responses")
 	}
 	c := credentials{Provider: format, Source: "default"}
 	defBase, defModel := "https://api.anthropic.com", "deepseek/deepseek-v4.1-flash"
-	if format == "openai" {
+	if format == "openai" || format == "responses" {
 		c.Key = first(open, deep)
 		c.BaseURL = env("OPENAI_BASE_URL")
 		c.Model = env("OPENAI_MODEL")

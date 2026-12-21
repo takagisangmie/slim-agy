@@ -30,18 +30,61 @@ func clipMiddle(s string, n int) string {
 	return s[:left] + marker + s[right:]
 }
 
+const DefaultContextWindow = 500000
+
 func userTurn(m provider.Message) bool {
 	return m.Role == "user" && len(m.Content) > 0 && m.Content[0].Type != "tool_result"
+}
+
+func stripImageData(messages []provider.Message) ([]provider.Message, int) {
+	view := messages
+	extra := 0
+	for i, m := range messages {
+		copied := false
+		for k, b := range m.Content {
+			if b.Source == nil && b.Image == nil {
+				continue
+			}
+			if extra == 0 {
+				view = slices.Clone(messages)
+			}
+			if !copied {
+				copied = true
+				view[i].Content = slices.Clone(m.Content)
+			}
+			short := func(s *provider.ImageSource) *provider.ImageSource {
+				if s == nil {
+					return nil
+				}
+				extra += 4096
+				src := *s
+				src.Data = ""
+				return &src
+			}
+			b.Image = short(b.Image)
+			b.Source = short(b.Source)
+			view[i].Content[k] = b
+		}
+	}
+	return view, extra
+}
+
+// EstimateTokens estimates context tokens as ceil(json_bytes/4) plus 4096 tokens per image.
+func EstimateTokens(messages []provider.Message) int {
+	if len(messages) == 0 {
+		return 0
+	}
+	view, extra := stripImageData(messages)
+	raw, _ := json.Marshal(view)
+	return (len(raw)+3)/4 + extra
 }
 
 // Keep ordinary conversations byte-stable until estimated token pressure warrants folding.
 func CompactUnderPressure(history []provider.Message, window int) []provider.Message {
 	if window <= 0 {
-		window = 500000
+		window = DefaultContextWindow
 	}
-	raw, _ := json.Marshal(history)
-	estTokens := (len(raw) + 3) / 4
-	if estTokens <= window*65/100 {
+	if EstimateTokens(history) <= window*65/100 {
 		return history
 	}
 	return MicroCompact(history, 6)
@@ -75,7 +118,7 @@ func MicroCompact(history []provider.Message, recent int) []provider.Message {
 // overhead). Drop whole turns first, then whole call/result pairs, never one side.
 func HardFit(req provider.Request, window int, format string) (provider.Request, error) {
 	if window <= 0 {
-		window = 500000
+		window = DefaultContextWindow
 	}
 	reserve := req.MaxTokens
 	if reserve <= 0 {
@@ -89,34 +132,8 @@ func HardFit(req provider.Request, window int, format string) (provider.Request,
 	// 4096 tokens per image and retain the exact byte budget for all text.
 	size := func() (int, error) {
 		view := req
-		extra := 0
-		for i, m := range req.Messages {
-			copied := false
-			for k, b := range m.Content {
-				if b.Source == nil && b.Image == nil {
-					continue
-				}
-				if extra == 0 {
-					view.Messages = slices.Clone(req.Messages)
-				}
-				if !copied {
-					copied = true
-					view.Messages[i].Content = slices.Clone(m.Content)
-				}
-				short := func(s *provider.ImageSource) *provider.ImageSource {
-					if s == nil {
-						return nil
-					}
-					extra += 4096
-					src := *s
-					src.Data = ""
-					return &src
-				}
-				b.Image = short(b.Image)
-				b.Source = short(b.Source)
-				view.Messages[i].Content[k] = b
-			}
-		}
+		var extra int
+		view.Messages, extra = stripImageData(req.Messages)
 		b, err := view.Payload(format)
 		return (len(b)+3)/4 + extra, err
 	}

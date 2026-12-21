@@ -55,6 +55,8 @@ func (r *Runtime) updateSteps(steps []Step) (Result, error) {
 		}
 		fmt.Fprintf(&task, "- [%s] %s (%s)\n", mark, s.Title, s.Status)
 	}
+	r.stepsMu.Lock()
+	defer r.stepsMu.Unlock()
 	if r.State != "" && (r.Enabled == nil || r.Enabled("write_artifact")) {
 		if _, err := r.artifact("write_artifact", Args{Path: "task.md", Content: task.String()}); err != nil {
 			return Result{}, err

@@ -2,7 +2,10 @@ package app
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/custom"
 	"agy/internal/harness"
+	"agy/internal/hooks"
+	"agy/internal/plugins"
 	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/tools"
@@ -11,7 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
+	"runtime"
 
 	"regexp"
 	"slices"
@@ -64,15 +70,36 @@ func (e *Engine) terminalTool(ctx context.Context, id, name string, a tools.Args
 	return r.Execute(ctx, name, b)
 }
 
+func copyToClipboard(text string) bool {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "clip")
+	case "darwin":
+		cmd = exec.Command("pbcopy")
+	default:
+		if _, err := exec.LookPath("xclip"); err == nil {
+			cmd = exec.Command("xclip", "-selection", "clipboard")
+		} else if _, err := exec.LookPath("wl-copy"); err == nil {
+			cmd = exec.Command("wl-copy")
+		}
+	}
+	if cmd == nil {
+		return false
+	}
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run() == nil
+}
+
 func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.Writer) (bool, error) {
-	switch cmd {
+	switch strings.ToLower(cmd) {
 	case "/help":
 		fmt.Fprintln(out, strings.Join(commands, "  "))
 		fmt.Fprintln(out, "Use @path for files, !command for local execution, //text to send /text. /plan toggles read-only mode. Ctrl+C cancels the current turn.")
 	case "/status":
 		return true, e.status(*id, out)
 	case "/history", "/branches", "/export", "/last":
-		return true, e.inspect(*id, cmd, arg, out)
+		return true, e.inspect(*id, strings.ToLower(cmd), arg, out)
 	case "/rules":
 		h, err := e.environment(e.runtime(*id))
 		if err != nil {
@@ -83,6 +110,217 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		}
 		for _, v := range h.Rules {
 			fmt.Fprintln(out, security.Redact(v.Path))
+		}
+	case "/hooks":
+		assets := plugins.LoadActiveAssets(e.State, e.Roots)
+		merged := maps.Clone(e.Config.Hooks)
+		if merged == nil {
+			merged = map[string][]hooks.Handler{}
+		}
+		for ev, list := range assets.Hooks {
+			merged[ev] = append(merged[ev], list...)
+		}
+		if !e.Admin.feature("hooks") {
+			fmt.Fprintln(out, "Hooks disabled by admin policy.")
+			return true, nil
+		}
+		if len(merged) == 0 {
+			fmt.Fprintln(out, "No hooks configured.")
+			return true, nil
+		}
+		var names []string
+		for k := range merged {
+			names = append(names, k)
+		}
+		slices.Sort(names)
+		for _, ev := range names {
+			fmt.Fprintf(out, "%s: %d handler(s)\n", ev, len(merged[ev]))
+		}
+	case "/permissions":
+		arg = strings.TrimSpace(arg)
+		if arg != "" {
+			kind, rule, _ := strings.Cut(arg, " ")
+			rule = strings.TrimSpace(rule)
+			var acc security.Access
+			switch strings.ToLower(kind) {
+			case "allow":
+				acc = security.Allow
+			case "ask":
+				acc = security.Ask
+			case "deny":
+				acc = security.Deny
+			default:
+				return true, errors.New("usage: /permissions [allow|ask|deny GRANT]")
+			}
+			if rule == "" {
+				return true, errors.New("usage: /permissions [allow|ask|deny GRANT]")
+			}
+			g, err := security.ParseGrant(acc, rule)
+			if err != nil {
+				return true, err
+			}
+			e.Grants.AddGrants(g)
+			fmt.Fprintf(out, "Added %s rule %s\n", kind, security.Redact(rule))
+			return true, nil
+		}
+		if err := json.NewEncoder(out).Encode(struct {
+			Mode         string
+			Effective    []security.Grant
+			CommandAllow []string
+			CommandDeny  []string
+		}{e.Mode, e.Grants.Effective, e.Grants.CommandAllow, e.Grants.CommandDeny}); err != nil {
+			return true, err
+		}
+	case "/add-dir":
+		dir := strings.TrimSpace(arg)
+		if dir == "" {
+			for _, root := range e.Roots {
+				fmt.Fprintln(out, security.Redact(root))
+			}
+			return true, nil
+		}
+		next, err := workspaceRoots(e.Roots[0], append(slices.Clone(e.Roots[1:]), dir), out)
+		if err != nil {
+			return true, err
+		}
+		e.Roots = next
+		e.runtime(*id).Roots = next
+		e.invalidateEnvironmentCache()
+		fmt.Fprintf(out, "Workspace roots (%d): %s\n", len(next), security.Redact(strings.Join(next, ", ")))
+	case "/plugin", "/plugins":
+		return true, e.managePlugins(strings.Fields(arg), out)
+	case "/memory":
+		sub, rest, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		rest = strings.TrimSpace(rest)
+		switch strings.ToLower(sub) {
+		case "", "list":
+			v, err := e.terminalTool(ctx, *id, "memory_search", tools.Args{Query: rest, Limit: 20})
+			if err != nil {
+				return true, err
+			}
+			fmt.Fprintln(out, plain(security.Redact(v.Text)))
+		case "read":
+			if rest == "" {
+				return true, errors.New("usage: /memory read <path>")
+			}
+			v, err := e.terminalTool(ctx, *id, "memory_read", tools.Args{Path: rest})
+			if err != nil {
+				return true, err
+			}
+			fmt.Fprintln(out, plain(security.Redact(v.Text)))
+		case "search":
+			v, err := e.terminalTool(ctx, *id, "memory_search", tools.Args{Query: rest, Limit: 20})
+			if err != nil {
+				return true, err
+			}
+			fmt.Fprintln(out, plain(security.Redact(v.Text)))
+		default:
+			v, err := e.terminalTool(ctx, *id, "memory_read", tools.Args{Path: strings.TrimSpace(arg)})
+			if err != nil {
+				return true, err
+			}
+			fmt.Fprintln(out, plain(security.Redact(v.Text)))
+		}
+	case "/tasks":
+		v, err := e.terminalTool(ctx, *id, "manage_task", tools.Args{Action: "list"})
+		if err != nil {
+			return true, err
+		}
+		fmt.Fprintln(out, plain(security.Redact(v.Text)))
+		if active := e.runtime(*id).Team.Active(); len(active) > 0 {
+			_ = json.NewEncoder(out).Encode(active)
+		}
+	case "/rename", "/title":
+		title := strings.TrimSpace(arg)
+		if title == "" {
+			cur := e.sessionTitle(*id)
+			if cur == "" {
+				cur = "(untitled)"
+			}
+			fmt.Fprintln(out, security.Redact(cur))
+			return true, nil
+		}
+		if strings.EqualFold(title, "off") {
+			title = ""
+		}
+		if err := e.Manager.Store.Append(*id, "title", title); err != nil {
+			return true, err
+		}
+		e.runtime(*id).Team.Title = title
+		if title == "" {
+			fmt.Fprintln(out, "Custom title disabled.")
+		} else {
+			fmt.Fprintln(out, "Renamed session:", security.Redact(title))
+		}
+	case "/thinking":
+		val := strings.ToLower(strings.TrimSpace(arg))
+		switch val {
+		case "":
+		case "on":
+			if e.Effort == "" || e.Effort == "none" {
+				e.Effort = "medium"
+			}
+		case "off":
+			e.Effort = "none"
+		case "none", "low", "medium", "high", "xhigh", "max":
+			e.Effort = val
+		default:
+			return true, errors.New("usage: /thinking [on|off|none|low|medium|high|xhigh|max]")
+		}
+		if val != "" {
+			if err := e.saveState(*id); err != nil {
+				return true, err
+			}
+		}
+		state := e.Effort
+		if state == "" {
+			state = "default"
+		}
+		fmt.Fprintln(out, "Thinking effort:", state)
+	case "/copy":
+		argTrim := strings.TrimSpace(arg)
+		if strings.EqualFold(argTrim, "btw") {
+			if e.LastBTW == "" {
+				return true, errors.New("No /btw response to copy.")
+			}
+			copied := copyToClipboard(e.LastBTW)
+			fmt.Fprintf(out, "Copied /btw response (%d bytes, clipboard=%v):\n%s\n", len(e.LastBTW), copied, plain(e.LastBTW))
+			return true, nil
+		}
+		nth := 1
+		if argTrim != "" {
+			n, err := strconv.Atoi(argTrim)
+			if err != nil || n < 1 {
+				return true, errors.New("usage: /copy [1..N | btw]")
+			}
+			nth = n
+		}
+		txt, err := e.lastAssistantResponse(*id, nth)
+		if err != nil {
+			return true, err
+		}
+		copied := copyToClipboard(txt)
+		fmt.Fprintf(out, "Copied response #%d (%d bytes, clipboard=%v):\n%s\n", nth, len(txt), copied, plain(txt))
+	case "/goal":
+		sub := strings.ToLower(strings.TrimSpace(arg))
+		switch sub {
+		case "status":
+			active, task := e.sessionGoal(*id)
+			if active {
+				fmt.Fprintln(out, "Goal active:", security.Redact(task))
+			} else {
+				fmt.Fprintln(out, "Goal inactive.")
+			}
+			return true, nil
+		case "off", "cancel", "stop":
+			if err := e.Manager.Store.Append(*id, "goal_state", map[string]any{"active": false, "status": "cancelled"}); err != nil {
+				return true, err
+			}
+			fmt.Fprintln(out, "Goal cancelled.")
+			return true, nil
+		default:
+			// Handled by prompt expansion as a model turn.
+			return false, nil
 		}
 	case "/mcp":
 		if !e.Admin.mcpEnabled() {
@@ -141,20 +379,20 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 			}
 		}
 		fmt.Fprintln(out, e.Mode)
-	case "/cost":
+	case "/cost", "/quota":
 		u, err := e.sumUsage([]string{*id})
 		if err != nil {
 			return true, err
 		}
 		hit := float64(u.CacheRead) * 100 / float64(max(1, u.Input+u.CacheRead))
 		fmt.Fprintf(out, "input=%d cache_read=%d output=%d cache_hit_rate=%.2f%%\n", u.Input, u.CacheRead, u.Output, hit)
-	case "/clear":
+	case "/clear", "/new":
 		e.approvals.reset()
 		e.Manager.CancelTree(*id)
 		e.runtime(*id).CloseMCP()
 		*id = cascade.ID()
 		fmt.Fprintln(out, "New session", *id)
-	case "/rewind":
+	case "/rewind", "/undo":
 		count := 1
 		if arg != "" {
 			n, err := strconv.Atoi(arg)
@@ -179,6 +417,79 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		return false, nil
 	}
 	return true, nil
+}
+
+func isReadOnlyPrintSlash(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
+		return false
+	}
+	cmd, arg, _ := strings.Cut(trimmed, " ")
+	switch strings.ToLower(cmd) {
+	case "/help", "/changelog", "/config", "/settings", "/hooks", "/rules", "/skills", "/agents", "/usage", "/quota", "/cost", "/context", "/status", "/history", "/branches", "/steps", "/tasks", "/last":
+		return true
+	case "/permissions", "/memory", "/plugin", "/plugins", "/artifact", "/artifacts":
+		return true
+	case "/swarm":
+		sub, _, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		sub = strings.ToLower(sub)
+		return sub == "" || sub == "status" || sub == "board" || sub == "list" || sub == "models"
+	}
+	return false
+}
+
+func (e *Engine) tryPrintSlash(ctx context.Context, id *string, prompt string, out io.Writer) (bool, error) {
+	if e.DisableSlash || !isReadOnlyPrintSlash(prompt) {
+		return false, nil
+	}
+	cmd, arg, _ := strings.Cut(strings.TrimSpace(prompt), " ")
+	arg = strings.TrimSpace(arg)
+	switch strings.ToLower(cmd) {
+	case "/changelog":
+		fmt.Fprintln(out, versionLine())
+		return true, nil
+	case "/agents":
+		return true, e.printAgents(*id, out)
+	case "/skills":
+		if !e.Admin.feature("skills") {
+			return true, adminDenied("skills")
+		}
+		return true, json.NewEncoder(out).Encode(e.discoverAllSkills(*id))
+	case "/config", "/settings":
+		current := e.Auth
+		current.Model = e.Model
+		return true, current.status(out)
+	case "/usage", "/quota":
+		return true, e.usage([]string{*id}, out)
+	case "/diff":
+		e.records(*id, "file_change", out)
+		return true, nil
+	case "/artifact":
+		e.records(*id, "artifact", out)
+		return true, nil
+	case "/swarm":
+		if !e.Admin.tool("swarm") {
+			return true, adminDenied("swarm")
+		}
+		return true, e.swarmCommand(ctx, *id, arg, out)
+	}
+	return e.local(ctx, id, cmd, arg, out)
+}
+
+func (e *Engine) canExpandSlash(id, line string) bool {
+	if e.DisableSlash {
+		return false
+	}
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
+		return false
+	}
+	assets := plugins.LoadActiveAssets(e.State, e.Roots)
+	_, ok := custom.ExpandPrompt(trimmed, custom.ExpandOptions{
+		Skills:    e.discoverAllSkills(id),
+		Workflows: custom.DiscoverWorkflows(e.Roots, assets.WorkflowDirs),
+	})
+	return ok
 }
 
 func (e *Engine) streamTurn(ctx context.Context, id, line string, out io.Writer) error {

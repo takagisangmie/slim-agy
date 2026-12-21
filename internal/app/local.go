@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var commands = strings.Fields("/agents /artifact /artifacts /branches /changelog /clear /compact /config /context /cost /diff /effort /exit /export /help /history /last /login /logout /mcp /mode /model /plan /rewind /rules /skills /status /steps /swarm /usage")
+var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /permissions /plan /plugin /plugins /quit /quota /rename /review-agent /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
 
 func closest(cmd string) string {
 	best, score := "/help", len(cmd)+2

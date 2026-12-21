@@ -38,7 +38,7 @@ func (r *Runtime) callMCP(ctx context.Context, server, method string, params map
 	endpoint := r.mcpServers()[server]
 	cfg := r.LocalServers[server]
 	if endpoint != "" && !strings.HasPrefix(endpoint, "stdio:") {
-		cfg = mcp.Config{URL: endpoint}
+		cfg.URL = endpoint
 	}
 	if endpoint == "" || cfg.Command == "" && cfg.URL == "" {
 		return Result{}, errors.New("unknown MCP server")

@@ -2,6 +2,7 @@ package app
 
 import (
 	"agy/internal/harness"
+	"agy/internal/plugins"
 	"agy/internal/security"
 	"agy/internal/skills"
 	"agy/internal/tools"
@@ -59,12 +60,27 @@ func (e *Engine) environment(r *tools.Runtime) (environment, error) {
 		}
 		h = environment{}
 	}
+	assets := plugins.LoadActiveAssets(e.State, e.Roots)
 	if e.Admin.feature("skills") {
 		r.Skills = skills.Discover(r.Roots[0])
+		seenSkill := map[string]bool{}
+		for _, s := range r.Skills {
+			seenSkill[s.Name] = true
+		}
+		for _, ps := range assets.Skills {
+			if !seenSkill[ps.Name] {
+				seenSkill[ps.Name] = true
+				r.Skills = append(r.Skills, ps)
+			}
+		}
 	}
 	if h.Root == "" {
 		root := r.Roots[0]
-		h = environment{root, runtime.GOOS, tools.ShellPath(), branch(root), harness.LoadRules(filepath.Join(e.State, "global"), root, 16384), r.Skills}
+		rules := harness.LoadRules(filepath.Join(e.State, "global"), root, 16384)
+		for _, dir := range assets.RuleDirs {
+			rules = append(rules, harness.LoadRules("", dir, 16384)...)
+		}
+		h = environment{root, runtime.GOOS, tools.ShellPath(), branch(root), rules, r.Skills}
 		if err = r.Record("environment", h); err != nil {
 			return environment{}, err
 		}

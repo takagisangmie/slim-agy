@@ -271,6 +271,55 @@ func (s *Store) Compact(id string, dry, undo bool) (string, error) {
 	}
 	return info, replace(d, steps)
 }
+func (s *Store) DeleteBackup(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return e
+	}
+	e = os.Remove(filepath.Join(d, "backup.json.gz"))
+	if os.IsNotExist(e) {
+		return nil
+	}
+	return e
+}
+func (s *Store) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return e
+	}
+	return os.RemoveAll(d)
+}
+func (s *Store) Size(id string) (int64, time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.dir(id)
+	if e != nil {
+		return 0, time.Time{}, e
+	}
+	steps, e := load(d)
+	if e != nil {
+		return 0, time.Time{}, e
+	}
+	var updated time.Time
+	if len(steps) > 0 {
+		updated = steps[len(steps)-1].Time
+	}
+	var total int64
+	entries, e := os.ReadDir(d)
+	if e != nil {
+		return 0, updated, e
+	}
+	for _, ent := range entries {
+		if info, err := ent.Info(); err == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	return total, updated, nil
+}
 func (s *Store) List() ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

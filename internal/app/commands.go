@@ -3,6 +3,7 @@ package app
 import (
 	"agy/internal/acp"
 	"agy/internal/cascade"
+	"agy/internal/harness"
 	"agy/internal/provider"
 	"agy/internal/skills"
 	"context"
@@ -62,21 +63,14 @@ func (e *Engine) usageReport(_ context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	estimate := 0
-	if len(history) > 0 {
-		raw, err := json.Marshal(history)
-		if err != nil {
-			return "", err
-		}
-		estimate = (len(raw) + 3) / 4
-	}
+	estimate := harness.EstimateTokens(history)
 	sum, err := e.sumUsage([]string{id})
 	if err != nil {
 		return "", err
 	}
 	window := e.Config.Window
 	if window <= 0 {
-		window = 500000
+		window = harness.DefaultContextWindow
 	}
 	b, err := json.Marshal(object{"context_tokens_estimate": estimate, "context_window": window, "messages": len(history), "input_tokens": sum.Input, "output_tokens": sum.Output, "cache_read": sum.CacheRead, "cache_read_input_tokens": sum.CacheRead, "total_tokens": sum.Input + sum.CacheRead + sum.Output})
 	return string(b), err
@@ -102,5 +96,18 @@ func (e *Engine) acpCommands() []acp.Command {
 		}
 		return "Session compacted.", nil
 	}})
+	for _, item := range []struct{ name, desc string }{
+		{"teamwork", "Delegate a request to the Teamwork multi-agent team"},
+		{"boost", "Run a task using the Owl deepagent pipeline"},
+		{"review-agent", "Run the read-only code review subagent"},
+		{"grill-me", "Run a structured branch-by-branch requirements interview"},
+		{"learn", "Distill reusable rules or skills from recent turns"},
+		{"goal", "Run in persistent goal mode until <!-- GOAL_COMPLETE -->"},
+	} {
+		cmdName := "/" + item.name
+		commands = append(commands, acp.Command{Name: item.name, Description: item.desc, Run: func(ctx context.Context, id string) (string, error) {
+			return e.Run(ctx, id, cmdName, nil)
+		}})
+	}
 	return commands
 }

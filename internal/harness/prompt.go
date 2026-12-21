@@ -77,6 +77,7 @@ func LoadRules(global, root string, budget int) []Rule {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
+		load(home, ".gemini/GEMINI.md")
 		dir(home, ".agy/rules")
 	}
 	for _, base := range []string{global, root} {
@@ -88,6 +89,8 @@ func LoadRules(global, root string, budget int) []Rule {
 			continue
 		}
 		dir(base, "rules")
+		dir(base, ".agents/rules")
+		dir(base, ".agent/rules")
 		dir(base, ".agy/rules")
 		dir(base, ".antigravity/rules")
 		load(base, "GEMINI.md")
