@@ -86,6 +86,7 @@ func TestLive(t *testing.T) {
 			}
 			cmd := exec.CommandContext(ctx, binary, "-p", tc.prompt, "--output-format", "stream-json", "--print-timeout", "210s", "--mode", tc.mode, "--settings", settings)
 			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "HOME="+testHome(repo), "USERPROFILE="+testHome(repo))
 			var out bytes.Buffer
 			cmd.Stdout = &out
 			err := cmd.Run()

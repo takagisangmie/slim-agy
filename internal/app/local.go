@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /permissions /plan /plugin /plugins /quit /quota /rename /review-agent /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
+var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /open /permissions /plan /plugin /plugins /quit /quota /rename /review-agent /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
 
 func closest(cmd string) string {
 	best, score := "/help", len(cmd)+2
@@ -49,7 +49,7 @@ func (e *Engine) status(id string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "session=%s mode=%s model=%s %s\n", id, e.Mode, security.MaskSecrets(e.Model), report)
+	fmt.Fprintf(out, "session=%s mode=%s model=%s %s\n", id, e.Mode, safeField(e.Model), report)
 	return nil
 }
 

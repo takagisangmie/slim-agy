@@ -37,6 +37,9 @@ func (s *Store) dir(id string) (string, error) {
 	return filepath.Join(s.Root, id), nil
 }
 func Atomic(path string, b []byte) error {
+	return AtomicMode(path, b, 0600)
+}
+func AtomicMode(path string, b []byte, mode os.FileMode) error {
 	d := filepath.Dir(path)
 	if e := os.MkdirAll(d, 0700); e != nil {
 		return e
@@ -46,7 +49,10 @@ func Atomic(path string, b []byte) error {
 		return e
 	}
 	defer os.Remove(f.Name())
-	if _, e = f.Write(b); e == nil {
+	if _, e = f.Write(b); e == nil && mode.Perm() != 0600 {
+		e = f.Chmod(mode.Perm())
+	}
+	if e == nil {
 		e = f.Sync()
 	}
 	ce := f.Close()

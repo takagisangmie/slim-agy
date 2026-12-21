@@ -7,6 +7,13 @@ import (
 	"unsafe"
 )
 
+var (
+	kernel    = syscall.NewLazyDLL("kernel32.dll")
+	peekInput = kernel.NewProc("PeekConsoleInputW")
+	peekPipe  = kernel.NewProc("PeekNamedPipe")
+	setMode   = kernel.NewProc("SetConsoleMode")
+)
+
 func enableANSI(f *os.File) (bool, func()) {
 	var mode uint32
 	h := f.Fd()
@@ -17,11 +24,10 @@ func enableANSI(f *os.File) (bool, func()) {
 	if mode&4 != 0 {
 		return true, noop
 	}
-	set := syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleMode")
-	if ok, _, _ := set.Call(h, uintptr(mode|4)); ok == 0 {
+	if ok, _, _ := setMode.Call(h, uintptr(mode|4)); ok == 0 {
 		return false, noop
 	}
-	return true, func() { set.Call(h, uintptr(mode)) }
+	return true, func() { setMode.Call(h, uintptr(mode)) }
 }
 
 func inputMode(f *os.File) (func(), bool) {
@@ -30,21 +36,31 @@ func inputMode(f *os.File) (func(), bool) {
 	if syscall.GetConsoleMode(syscall.Handle(h), &mode) != nil {
 		return nil, false
 	}
-	set := syscall.NewLazyDLL("kernel32.dll").NewProc("SetConsoleMode")
 	// Virtual terminal input, with line processing and echo handled by us.
-	if ok, _, _ := set.Call(h, uintptr((mode&^7)|0x200)); ok == 0 {
+	if ok, _, _ := setMode.Call(h, uintptr((mode&^7)|0x200)); ok == 0 {
 		return nil, false
 	}
-	return func() { set.Call(h, uintptr(mode)) }, true
+	return func() { setMode.Call(h, uintptr(mode)) }, true
 }
 
 // Some ConPTY hosts consume CSI 200~/201~ even with VT input enabled.
 // Peek for a short burst of key-down events without a second console reader.
 // A pending LF alone is the second half of CRLF, not a new line of text.
 func pendingPaste(f *os.File) func(bool) bool {
-	peek := syscall.NewLazyDLL("kernel32.dll").NewProc("PeekConsoleInputW")
+	return consoleReady(f, peekInput, 220*time.Millisecond)
+}
+
+func inputReady(f *os.File, tty bool) bool {
+	if tty {
+		return consoleReady(f, peekInput, 0)(false)
+	}
+	var available uint32
+	ok, _, _ := peekPipe.Call(f.Fd(), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
+	return ok != 0 && available > 0
+}
+func consoleReady(f *os.File, peek *syscall.LazyProc, wait time.Duration) func(bool) bool {
 	return func(skipLF bool) bool {
-		deadline := time.Now().Add(220 * time.Millisecond)
+		deadline := time.Now().Add(wait)
 		for {
 			var events [64]struct {
 				Kind, Down              uint32

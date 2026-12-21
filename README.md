@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.5.32-slim.9`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates selected agent changes from upstream `1.5.31` and `1.5.32`.
+**`slim-agy` (`1.6.0-slim.1`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes from upstream `1.5.32` through `1.6.0`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.5.32-slim.6`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.0-slim.1`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
 
 ---
 
@@ -14,13 +14,13 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.5.32-slim.9`) |
+| Platform | CPU | Release Asset | Size (`v1.6.0-slim.1`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.31 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.19 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.92 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.71 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.94 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.40 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 9.06 MiB |
 
 ### macOS and Linux
 
@@ -74,7 +74,7 @@ slim-agy
 
 Use `--provider anthropic` for Anthropic Messages, `--provider openai` for Chat Completions services (OpenAI, DeepSeek, OpenRouter, Ollama, vLLM), or `--provider responses` for the OpenAI Responses API (`/v1/responses`). Command-line flags (`-m`/`--model`, `-i`/`--prompt-interactive`, `--fork`, `--agent`, `--disable-slash-commands`) take precedence over environment variables (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`), followed by workspace and user profiles.
 
-`auth login` disables terminal echo and atomically writes `.agy-clone/auth.json`. Pass `--global` to store the file in your home directory. Windows restricts access to the current user. Unix uses `0700` directories and `0600` files.
+`auth login` disables terminal echo and atomically writes `auth.json` in the private project directory. Pass `--global` to use `~/.agy-clone/auth.json` across projects. Windows restricts access to the current user. Unix uses `0700` directories and `0600` files.
 
 Interactive commands include `/login`, `/logout`, `/config`, `/skills`, `/swarm`, `/agents`, `/usage`, and `/changelog`. The agent discovers skills in `.agents/skills`, `.agent/skills`, `.agy/skills`, and `~/.agents/skills`. It can report progress with `update_steps`, collect choices through `ask_question`, and use `swarm` to divide tasks, fork conversations, or switch models.
 
@@ -89,7 +89,7 @@ slim-agy mcp list
 slim-agy mcp remove docs
 ```
 
-You can omit `--` before a local executable, or pass `-e KEY=VAL`, `-H "Header: Value"`, and `-t stdio|http` before `<name>`. Use `mcp enable NAME` / `mcp disable NAME` to toggle saved entries. The CLI saves entries in `.agy-clone/mcp.json`. Use a workspace `.mcp.json` or `--settings` to configure environment variables. For duplicate server names, `--settings` takes priority, followed by CLI entries and then the project file.
+You can omit `--` before a local executable, or pass `-e KEY=VAL`, `-H "Header: Value"`, and `-t stdio|http` before `<name>`. Use `mcp enable NAME` / `mcp disable NAME` to toggle saved entries. The CLI saves entries in the private project directory as `mcp.json`. Use a workspace `.mcp.json` or `--settings` to configure environment variables. For duplicate server names, `--settings` takes priority, followed by CLI entries and then the project file.
 
 ```json
 {
@@ -113,6 +113,17 @@ Load `web` for `read_url`. It reads public HTTP(S) text, strips scripts and styl
 Use `--effort low`, `medium`, `high` or `max` to set Anthropic `output_config.effort` or OpenAI `reasoning_effort`. The default omits the field. ACP reports tool call IDs, progress and token usage including cache reads. `session/cancel` interrupts the current turn, and the session can accept another prompt.
 
 In the REPL, press Ctrl+C during generation or a running command to return to the prompt. A color terminal highlights tool titles, step status and unified changes in `/diff`. Set `NO_COLOR` for plain text. Redirected output and JSON modes disable styling. File changes retain a summary when the current file no longer matches its checkpoint or a detailed diff is unavailable.
+
+## Local projects and settings in 1.6.0
+
+Start a named project with `slim-agy --project review`. Resume it in the same workspace with `slim-agy --project review --continue`. Use `--new-project` to generate an ID printed on stderr. Each name has its own conversations, artifacts and settings under `~/.agy-clone/projects/<workspace-hash>/scopes/<name-hash>/`. Credentials, installed plugins and saved MCP servers remain workspace-wide. Omitting both flags keeps the existing workspace history.
+
+- `--log-file PATH` and `-cli_log_file PATH` append redacted diagnostics. `--sandbox` requires manual approval for unsandboxed commands even with `--dangerously-skip-permissions`. It does not supply OS isolation.
+- `--add-dir` and `/add-dir` keep the launch directory first. `/open PATH` reads a permitted file locally. These paths and `@` references expand only `~`, `~/` and `~\`. A name such as `~backup` stays literal.
+- Project `settings.json` is read without rewriting it. `--settings` takes a JSON object or file for this invocation only. `/hooks set {"UserPromptSubmit":[{"type":"command","command":"echo ready"}]}` replaces the project's hooks. Save errors appear immediately. File links resolve to regular targets and updates are atomic. To show a short command result above the interactive prompt, configure `"statusLine":{"type":"command","command":"echo ready"}`.
+- Where offered, `a` saves only the exact action and target. For a write prompt, `a read_file(notes.md)` saves read access to the requested file and declines the write. Exact approvals reject wildcard or `regex:` commands and filesystem roots. Launcher suffixes are omitted from Windows suggestions while the original command remains the approval key.
+- Esc dismisses completions or leaves `!` input first. During generation, Esc cancels the turn. `/new`, `/clear` and `/logout` also stop background tasks and `/btw` requests. `-i` and `--prompt-interactive` wait for settings validation and session restoration. Closing an ACP session or transport cancels outstanding permission and question requests.
+- `plugin validate` treats directory names literally. `plugin import` preserves custom HTTP headers and writes `mcp_config.json` atomically with mode `0600` on Unix. Keep plugin bundles and their credentials private.
 
 ## Resuming work and reviewing actions
 
@@ -149,6 +160,10 @@ slim-agy resume SESSION_ID
 
 `fork` prints the new session ID and copies the conversation and artifacts. It shares the working directory. Use a subagent with `workspace: "branch"` for an isolated working copy. `research` delegates read-only investigation, `self` inherits conversation context, and `define_subagent` registers a custom role. The `swarm` group provides task sharding, a shared board, worker status, model switching, and cancellation.
 
+The private project directory is `~/.agy-clone/projects/<id>/`. The ID uses the first 32 hexadecimal digits of the SHA-256 hash of the canonical working directory path, lowercased on Windows before hashing. If the home directory is unavailable or inside the workspace, the CLI tries the user cache and then a per-user temporary location outside the workspace. Temporary storage can expire. Sessions, checkpoints, artifacts and task output use this directory. Paths like `.agy-output/<id>.txt` in tool results are session-local references for `read_file`.
+
+Existing workspace `.agy-clone/auth.json`, `mcp.json`, `global/` rules and plugins remain read-only inputs. Saved project credentials take precedence over a legacy profile. Logging out removes the saved profile only. Old repository-local histories stay in place and are not automatically imported. Explicit output paths such as `--log-file` still work as specified.
+
 The first session snapshot records the working directory, OS, shell, Git branch when available, rule text, and skill metadata. At startup the agent reads `~/.gemini/GEMINI.md` and `~/.agy/rules/*.md` first, followed by global and workspace rules. Within each scope it checks `rules/`, `.agents/rules/`, `.agent/rules/`, `.agy/rules/` and `.antigravity/rules/` in that order, then `GEMINI.md` and `AGENTS.md`. Markdown entries are sorted and older, lower-priority entries are dropped first at the 16 KiB budget. Start a new session with `/clear` to pick up changed guidance.
 
 | Input | Effect |
@@ -166,7 +181,7 @@ The first session snapshot records the working directory, OS, shell, Git branch 
 | `/export [path]` | Save redacted user and assistant text without overwriting existing files. Disabled in plan mode. |
 | `/compact [focus]`, `/rewind [N]`, `/clear` | Summarize with optional guidance and show before/after message counts, undo recent turns (one by default), or start a fresh conversation. |
 
-The `artifacts` group adds `write_artifact` and `read_artifact`. Documents live under `.agy-clone/brain/<session-id>/`. Use `implementation_plan.md` for a plan, `walkthrough.md` for evidence, and `scratch/` for notes. `update_steps` maintains `task.md`. Conversation records and file preimages in `.agy-clone/checkpoints/` are local private data. Protect this directory as carefully as the workspace.
+The `artifacts` group adds `write_artifact` and `read_artifact`. Documents live under `brain/<session-id>/` in the private project directory. Use `implementation_plan.md` for a plan, `walkthrough.md` for evidence, and `scratch/` for notes. `update_steps` maintains `task.md`. Keep the logs under `conversations/` and file snapshots under `checkpoints/` private.
 
 `edit_file` accepts a single target and replacement or `{"path":"a.txt","edits":[{"target":"old","replacement":"new"}]}`. All targets refer to the same original. Missing, ambiguous or overlapping edits report their block numbers and prevent the entire write. Successful edits return a line-count summary. Rewind checks hashes before restoring tracked writes, edits and artifacts in this session. It stops on external changes or at a fork boundary. Shell commands, independent worker sessions and external side effects are outside its scope.
 
@@ -240,5 +255,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.5.32-slim.9` tracks upstream `1.5.32`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.0-slim.1` tracks upstream `1.6.0`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

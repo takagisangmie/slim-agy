@@ -103,7 +103,7 @@ func TestReadURLGrants(t *testing.T) {
 }
 func TestServerConfigAndFlags(t *testing.T) {
 	root := t.TempDir()
-	saved := filepath.Join(root, ".agy-clone", "mcp.json")
+	saved := filepath.Join(t.TempDir(), "mcp.json")
 	if err := os.WriteFile(filepath.Join(root, ".mcp.json"), []byte(`{"mcpServers":{"peer":{"command":"peer","env":{"MODE":"stdio"}},"http":{"url":"https://example.org"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +165,9 @@ func TestLocalMCPChain(t *testing.T) {
 	}
 	dir := t.TempDir()
 	t.Chdir(dir)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTHROPIC_API_KEY", "mock-secret-cli")
 	t.Setenv("AGY_ADMIN_SETTINGS", "")
 	t.Setenv("AGY_SKILLS_DIR", dir)
@@ -226,7 +229,7 @@ func TestLocalMCPChain(t *testing.T) {
 
 func TestInterruptCancelsHTTPAndShell(t *testing.T) {
 	root := t.TempDir()
-	state := filepath.Join(root, ".agy-clone")
+	state := t.TempDir()
 	e := Engine{Manager: cascade.New(filepath.Join(state, "conversations")), Roots: []string{root}, State: state}
 	if err := e.setup(); err != nil {
 		t.Fatal(err)

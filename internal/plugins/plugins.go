@@ -3,6 +3,7 @@
 package plugins
 
 import (
+	"agy/internal/cascade"
 	"agy/internal/hooks"
 	"agy/internal/mcp"
 	"agy/internal/security"
@@ -47,19 +48,19 @@ type AgentDef struct {
 }
 
 type Plugin struct {
-	Name         string   `json:"name"`
-	Dir          string   `json:"dir"`
-	Version      string   `json:"version,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	Path         string   `json:"path"`
-	Enabled      bool     `json:"enabled"`
-	Format       string   `json:"format"`
-	SkillsCount  int      `json:"skills_count"`
-	RulesCount   int      `json:"rules_count"`
-	AgentsCount  int      `json:"agents_count"`
-	Workflows    int      `json:"workflows_count"`
-	HasHooks     bool     `json:"has_hooks"`
-	MCPServers   []string `json:"mcp_servers,omitempty"`
+	Name        string   `json:"name"`
+	Dir         string   `json:"dir"`
+	Version     string   `json:"version,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Path        string   `json:"path"`
+	Enabled     bool     `json:"enabled"`
+	Format      string   `json:"format"`
+	SkillsCount int      `json:"skills_count"`
+	RulesCount  int      `json:"rules_count"`
+	AgentsCount int      `json:"agents_count"`
+	Workflows   int      `json:"workflows_count"`
+	HasHooks    bool     `json:"has_hooks"`
+	MCPServers  []string `json:"mcp_servers,omitempty"`
 }
 
 type ValidationReport struct {
@@ -97,6 +98,13 @@ func SearchRoots(state string, workspaceRoots []string) []string {
 		dirs = append(dirs, abs)
 	}
 	add(InstallRoot(state))
+	// Existing workspace installations remain read-only discovery sources.
+	if len(workspaceRoots) > 0 && os.Getenv("AGY_PLUGINS_DIR") == "" {
+		dir := filepath.Join(workspaceRoots[0], ".agy-clone", "plugins")
+		if st, err := os.Lstat(dir); err == nil && st.IsDir() && st.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+			add(dir)
+		}
+	}
 	if os.Getenv("AGY_PLUGINS_DIR") == "" && os.Getenv("AGY_NO_HOME_PLUGINS") == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			add(filepath.Join(home, ".gemini", "config", "plugins"))
@@ -169,6 +177,12 @@ func Discover(state string, workspaceRoots []string) []Plugin {
 	var out []Plugin
 	seen := map[string]bool{}
 	for _, base := range SearchRoots(state, workspaceRoots) {
+		// Never reactivate a disabled legacy installation during discovery.
+		var blocked []string
+		if len(workspaceRoots) > 0 && os.Getenv("AGY_PLUGINS_DIR") == "" && base == filepath.Join(workspaceRoots[0], ".agy-clone", "plugins") {
+			legacy, _ := loadRegistry(filepath.Dir(base))
+			blocked = legacy.Disabled
+		}
 		entries, err := os.ReadDir(base)
 		if err != nil {
 			continue
@@ -203,7 +217,7 @@ func Discover(state string, workspaceRoots []string) []Plugin {
 				Version:     m.Version,
 				Description: m.Description,
 				Path:        dir,
-				Enabled:     !disabled[m.Name] && !disabled[e.Name()],
+				Enabled:     !disabled[m.Name] && !disabled[e.Name()] && !slices.Contains(blocked, m.Name) && !slices.Contains(blocked, e.Name()),
 				Format:      format,
 				SkillsCount: countDirSkills(filepath.Join(dir, "skills")),
 				RulesCount:  countMarkdownFiles(filepath.Join(dir, "rules")),
@@ -273,7 +287,7 @@ func countWorkflowFiles(dir string) int {
 }
 
 func Validate(target string, strict bool) ValidationReport {
-	abs, err := filepath.Abs(target)
+	abs, err := filepath.Abs(security.ExpandHome(target))
 	if err != nil {
 		return ValidationReport{Path: target, Errors: []string{err.Error()}}
 	}
@@ -374,7 +388,7 @@ func Install(state, source, customName string) (Plugin, error) {
 	if strings.TrimSpace(source) == "" {
 		return Plugin{}, errors.New("missing plugin source path, archive, or git URL")
 	}
-	stageDir, cleanup, err := materializeSource(source)
+	stageDir, cleanup, err := materializeSource(security.ExpandHome(source))
 	if err != nil {
 		return Plugin{}, err
 	}
@@ -397,23 +411,56 @@ func Install(state, source, customName string) (Plugin, error) {
 		return Plugin{}, err
 	}
 	dest := filepath.Join(root, name)
-	_ = os.RemoveAll(dest)
-	if err := copyDirNoSymlinks(stageDir, dest); err != nil {
+	// Finish validation and conversion before replacing an installed plugin.
+	stage, err := os.MkdirTemp(root, ".install-")
+	if err != nil {
 		return Plugin{}, err
 	}
-	// Stage hooks/hooks.json -> hooks.json and .mcp.json -> mcp_config.json when importing external formats.
-	if !hasFile(filepath.Join(dest, "hooks.json")) && hasFile(filepath.Join(dest, "hooks", "hooks.json")) {
-		if b, err := os.ReadFile(filepath.Join(dest, "hooks", "hooks.json")); err == nil {
-			_ = os.WriteFile(filepath.Join(dest, "hooks.json"), b, 0600)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	next := filepath.Join(stage, "new")
+	if err = copyDirNoSymlinks(stageDir, next); err != nil {
+		return Plugin{}, err
+	}
+	if !hasFile(filepath.Join(next, "hooks.json")) && hasFile(filepath.Join(next, "hooks", "hooks.json")) {
+		b, err := os.ReadFile(filepath.Join(next, "hooks", "hooks.json"))
+		if err != nil {
+			return Plugin{}, err
+		}
+		if err = cascade.Atomic(filepath.Join(next, "hooks.json"), b); err != nil {
+			return Plugin{}, err
 		}
 	}
-	if !hasFile(filepath.Join(dest, "mcp_config.json")) && hasFile(filepath.Join(dest, ".mcp.json")) {
-		if b, err := os.ReadFile(filepath.Join(dest, ".mcp.json")); err == nil {
-			_ = os.WriteFile(filepath.Join(dest, "mcp_config.json"), b, 0600)
+	if err = stageMCP(next); err != nil {
+		return Plugin{}, fmt.Errorf("import plugin MCP: %w", err)
+	}
+	prior := filepath.Join(stage, "prior")
+	moved := false
+	if _, err = os.Lstat(dest); err == nil {
+		if err = os.Rename(dest, prior); err != nil {
+			return Plugin{}, err
 		}
+		moved = true
+	} else if !os.IsNotExist(err) {
+		return Plugin{}, err
+	}
+	if err = os.Rename(next, dest); err != nil {
+		if moved {
+			if rollback := os.Rename(prior, dest); rollback != nil {
+				keep = true
+				return Plugin{}, fmt.Errorf("install: %w, restore: %v (previous installation in %s)", err, rollback, prior)
+			}
+		}
+		return Plugin{}, err
 	}
 	// Ensure enabled on explicit install.
-	_ = SetEnabled(state, name, true)
+	if err = SetEnabled(state, name, true); err != nil {
+		return Plugin{}, err
+	}
 
 	for _, p := range Discover(state, nil) {
 		if p.Name == name || p.Dir == name {
@@ -511,6 +558,9 @@ func extractZipSafe(zipPath, destDir string) error {
 }
 
 func copyDirNoSymlinks(src, dst string) error {
+	if rel, err := filepath.Rel(src, dst); err == nil && filepath.IsLocal(rel) {
+		return errors.New("cannot install a plugin inside its source")
+	}
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -519,7 +569,7 @@ func copyDirNoSymlinks(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() && !info.Mode().IsRegular() {
 			return fmt.Errorf("refusing symlink in plugin bundle: %s", p)
 		}
 		rel, _ := filepath.Rel(src, p)
@@ -537,7 +587,7 @@ func copyDirNoSymlinks(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, b, 0600)
+		return cascade.Atomic(target, b)
 	})
 }
 
@@ -586,6 +636,7 @@ func ImportFrom(state, sourceKind, sourceDir string) ([]Plugin, error) {
 			return nil, fmt.Errorf("expected import source 'claude' or 'gemini', got %q", sourceKind)
 		}
 	}
+	sourceDir = security.ExpandHome(sourceDir)
 	entries, err := os.ReadDir(sourceDir)
 	if err != nil {
 		return nil, err
@@ -601,7 +652,7 @@ func ImportFrom(state, sourceKind, sourceDir string) ([]Plugin, error) {
 		}
 		p, err := Install(state, pDir, "")
 		if err != nil {
-			continue
+			return imported, err
 		}
 		imported = append(imported, p)
 	}
@@ -818,4 +869,48 @@ func stripFrontmatter(s string) string {
 		return strings.TrimSpace(rest[idx+4:])
 	}
 	return strings.TrimSpace(s)
+}
+
+// Preserve provider-specific fields, including arbitrary HTTP headers.
+func stageMCP(dir string) error {
+	dest := filepath.Join(dir, "mcp_config.json")
+	source := filepath.Join(dir, ".mcp.json")
+	embedded := false
+	if hasFile(dest) {
+		source = dest
+	} else if !hasFile(source) {
+		path, _, err := findManifest(dir)
+		if err != nil {
+			return err
+		}
+		source = path
+		embedded = true
+	}
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	var outer map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &outer); err != nil {
+		return err
+	}
+	if inner, ok := outer["mcpServers"]; ok {
+		raw = inner
+	} else if embedded {
+		return nil
+	}
+	var servers map[string]map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &servers); err != nil {
+		return err
+	}
+	for _, srv := range servers {
+		if url, ok := srv["httpUrl"]; ok && srv["url"] == nil {
+			srv["url"] = url
+		}
+	}
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		return err
+	}
+	return cascade.Atomic(dest, data)
 }

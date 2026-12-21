@@ -4,7 +4,9 @@ package app
 
 import (
 	"os"
+	"runtime"
 	"syscall"
+	"unsafe"
 )
 
 func enableANSI(f *os.File) (bool, func()) {
@@ -29,3 +31,14 @@ func inputMode(f *os.File) (func(), bool) {
 	return func() { _ = terminalMode(fd, writeTermios, &mode) }, true
 }
 func pendingPaste(*os.File) func(bool) bool { return nil }
+
+func inputReady(f *os.File, _ bool) bool {
+	// FIONREAD for Linux and Darwin.
+	code := uintptr(0x541b)
+	if runtime.GOOS == "darwin" {
+		code = 0x4004667f
+	}
+	var n int32
+	_, _, err := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), code, uintptr(unsafe.Pointer(&n)))
+	return err == 0 && n > 0
+}

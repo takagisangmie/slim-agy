@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
 )
 
 var reference = regexp.MustCompile(`(^|[ \t])@(?:"([^"\r\n]+)"|([^ \t\r\n]+))`)
@@ -35,7 +37,7 @@ func expandReferences(ctx context.Context, r *tools.Runtime, line string) (strin
 			return token
 		}
 		match := reference.FindStringSubmatch(token)
-		path := first(match[2], match[3])
+		path := security.ExpandHome(first(match[2], match[3]))
 		arg, _ := json.Marshal(map[string]string{"Path": path})
 		var result tools.Result
 		result, err = r.Execute(ctx, "read_file", arg)
@@ -111,8 +113,18 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		for _, v := range h.Rules {
 			fmt.Fprintln(out, security.Redact(v.Path))
 		}
+	case "/open":
+		if arg == "" {
+			return true, errors.New("usage: /open PATH")
+		}
+		path := security.ExpandHome(strings.Trim(arg, `"`))
+		v, err := e.terminalTool(ctx, *id, "read_file", tools.Args{Path: path})
+		if err != nil {
+			return true, err
+		}
+		fmt.Fprintln(out, plain(security.Redact(v.Text)))
 	case "/hooks":
-		assets := plugins.LoadActiveAssets(e.State, e.Roots)
+		assets := plugins.LoadActiveAssets(e.profile(), e.Roots)
 		merged := maps.Clone(e.Config.Hooks)
 		if merged == nil {
 			merged = map[string][]hooks.Handler{}
@@ -122,6 +134,13 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		}
 		if !e.Admin.feature("hooks") {
 			fmt.Fprintln(out, "Hooks disabled by admin policy.")
+			return true, nil
+		}
+		if arg != "" {
+			if err := e.saveHooks(arg); err != nil {
+				return true, err
+			}
+			fmt.Fprintln(out, "Hooks saved.")
 			return true, nil
 		}
 		if len(merged) == 0 {
@@ -157,6 +176,9 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 			}
 			g, err := security.ParseGrant(acc, rule)
 			if err != nil {
+				return true, err
+			}
+			if err = security.ValidateGrant(g, security.Resource{}); err != nil {
 				return true, err
 			}
 			e.Grants.AddGrants(g)
@@ -387,9 +409,7 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		hit := float64(u.CacheRead) * 100 / float64(max(1, u.Input+u.CacheRead))
 		fmt.Fprintf(out, "input=%d cache_read=%d output=%d cache_hit_rate=%.2f%%\n", u.Input, u.CacheRead, u.Output, hit)
 	case "/clear", "/new":
-		e.approvals.reset()
-		e.Manager.CancelTree(*id)
-		e.runtime(*id).CloseMCP()
+		e.leaveSession(*id)
 		*id = cascade.ID()
 		fmt.Fprintln(out, "New session", *id)
 	case "/rewind", "/undo":
@@ -426,7 +446,9 @@ func isReadOnlyPrintSlash(prompt string) bool {
 	}
 	cmd, arg, _ := strings.Cut(trimmed, " ")
 	switch strings.ToLower(cmd) {
-	case "/help", "/changelog", "/config", "/settings", "/hooks", "/rules", "/skills", "/agents", "/usage", "/quota", "/cost", "/context", "/status", "/history", "/branches", "/steps", "/tasks", "/last":
+	case "/hooks", "/model":
+		return strings.TrimSpace(arg) == ""
+	case "/help", "/changelog", "/config", "/settings", "/rules", "/skills", "/agents", "/usage", "/quota", "/cost", "/context", "/status", "/history", "/branches", "/steps", "/tasks", "/last":
 		return true
 	case "/permissions", "/memory", "/plugin", "/plugins", "/artifact", "/artifacts":
 		return true
@@ -445,6 +467,9 @@ func (e *Engine) tryPrintSlash(ctx context.Context, id *string, prompt string, o
 	cmd, arg, _ := strings.Cut(strings.TrimSpace(prompt), " ")
 	arg = strings.TrimSpace(arg)
 	switch strings.ToLower(cmd) {
+	case "/model":
+		fmt.Fprintln(out, safeField(e.Model))
+		return true, nil
 	case "/changelog":
 		fmt.Fprintln(out, versionLine())
 		return true, nil
@@ -484,7 +509,7 @@ func (e *Engine) canExpandSlash(id, line string) bool {
 	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") {
 		return false
 	}
-	assets := plugins.LoadActiveAssets(e.State, e.Roots)
+	assets := plugins.LoadActiveAssets(e.profile(), e.Roots)
 	_, ok := custom.ExpandPrompt(trimmed, custom.ExpandOptions{
 		Skills:    e.discoverAllSkills(id),
 		Workflows: custom.DiscoverWorkflows(e.Roots, assets.WorkflowDirs),
@@ -530,6 +555,20 @@ type terminal struct {
 
 var escapes = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)?`)
 
+// Remove terminal strings (OSC, DCS, PM, APC, SOS) before discarding C0/C1
+// controls, otherwise their payload would survive as plausible report text.
+var reportString = regexp.MustCompile(`(?:\x1b[\]PX^_]|[\x{90}\x{98}\x{9d}-\x{9f}])[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})?`)
+
+func safeField(s string) string {
+	s = reportString.ReplaceAllString(s, "")
+	s = plain(strings.ReplaceAll(s, "\u009b", "\x1b["))
+	return security.MaskSecrets(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, s))
+}
 func plain(s string) string { return escapes.ReplaceAllString(s, "") }
 func (t terminal) Write(b []byte) (int, error) {
 	if t.color {
@@ -584,14 +623,39 @@ func renderDiff(out io.Writer, s string) {
 func (e *Engine) runTurn(ctx context.Context, id string, interrupt <-chan os.Signal, run func(context.Context) error) error {
 	turn, cancel := context.WithCancel(ctx)
 	defer cancel()
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	input := e.input
+	if input != nil {
+		input.start(cancel)
+	}
 	go func() {
-		select {
-		case <-turn.Done():
-		case <-interrupt:
-			cancel()
+		defer close(stopped)
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-turn.Done():
+				return
+			case <-stop:
+				return
+			case <-interrupt:
+				cancel()
+				return
+			case <-ticker.C:
+				if input != nil && input.interrupted() {
+					cancel()
+					return
+				}
+			}
 		}
 	}()
 	err := run(turn)
+	close(stop)
+	<-stopped
+	if input != nil {
+		input.finish()
+	}
 	if turn.Err() != nil {
 		e.Manager.CancelTree(id)
 		e.runtime(id).CloseMCP()

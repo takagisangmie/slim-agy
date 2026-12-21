@@ -97,7 +97,7 @@ func (s standalone) run(t *testing.T, base string, env ...string) string {
 }
 func (s standalone) engine(t *testing.T, want string) {
 	t.Helper()
-	logs, e := filepath.Glob(filepath.Join(s.work, ".agy-clone", "conversations", "*", "transcript_full.jsonl"))
+	logs, e := filepath.Glob(filepath.Join(stateAt(t, s.work, s.cache), "conversations", "*", "transcript_full.jsonl"))
 	must(t, e)
 	for _, log := range logs {
 		b, e := os.ReadFile(log)
@@ -177,7 +177,7 @@ func TestStandalone(t *testing.T) {
 	original, e := io.ReadAll(src)
 	must(t, e)
 	check(t, bytes.Equal(original, py), "python.exe cache differs from verified ZIP")
-	copies, e := filepath.Glob(filepath.Join(s.work, ".agy-clone", "worktrees", "*"))
+	copies, e := filepath.Glob(filepath.Join(stateAt(t, s.work, s.cache), "worktrees", "*"))
 	must(t, e)
 	check(t, len(copies) == 1, copies)
 	for _, p := range []string{".git", ".agy-clone"} {

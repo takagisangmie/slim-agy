@@ -88,7 +88,7 @@ func splitPowerShell(line string) ([]string, error) {
 	return out, nil
 }
 func (r *Resource) Normalize() {
-	shell := strings.TrimSuffix(strings.ToLower(filepath.Base(r.Shell)), ".exe")
+	shell := strings.ToLower(CommandSuggestion(filepath.Base(strings.ReplaceAll(r.Shell, `\`, "/"))))
 	if shell == "bash" || shell == "sh" || shell == "cmd" || shell == "pwsh" || shell == "powershell" {
 		r.RequireExactMatch = true
 	}
@@ -100,7 +100,14 @@ func matches(g Grant, r Resource) bool {
 	if g.Action != r.Action && !(r.Action == "read_url" && g.Action == "url") {
 		return false
 	}
-	if g.Target == "*" || strings.TrimSpace(g.Target) == strings.TrimSpace(r.Target) {
+	if commandAction(g.Action) && strings.HasPrefix(strings.ToLower(g.Target), "regex:") {
+		if g.Access == Allow && r.RequireExactMatch {
+			return false
+		}
+		ok, err := regexp.MatchString(g.Target[6:], r.Target)
+		return err == nil && ok
+	}
+	if g.Target == "*" || g.Target == r.Target || commandAction(g.Action) && strings.TrimSpace(g.Target) == strings.TrimSpace(r.Target) {
 		return true
 	}
 	if r.Action != "command" && r.Action != "unsandboxed" {
@@ -108,18 +115,30 @@ func matches(g Grant, r Resource) bool {
 		return e == nil && v
 	}
 	if r.RequireExactMatch {
-		return false
+		return g.Access != Allow && CommandSuggestion(g.Target) == CommandSuggestion(r.Target)
 	}
 	parts, e := splitPowerShell(r.Target)
 	if e != nil || len(parts) == 0 {
 		return false
 	}
 	for _, p := range parts {
-		if p != g.Target && !strings.HasPrefix(p, g.Target+" ") {
+		hit := p == g.Target || strings.HasPrefix(p, g.Target+" ")
+		if g.Access != Allow && (hit || CommandSuggestion(p) == CommandSuggestion(g.Target) || strings.HasPrefix(CommandSuggestion(p), CommandSuggestion(g.Target)+" ")) {
+			return true
+		}
+		if !hit && g.Access == Allow {
 			return false
 		}
 	}
-	return true
+	return g.Access == Allow
+}
+func containsExact(list []string, target string) bool {
+	for _, s := range list {
+		if s == target && ValidateGrant(Grant{Allow, "command", s}, Resource{Action: "command", Target: target, RequireExactMatch: true}) == nil {
+			return true
+		}
+	}
+	return false
 }
 func (s *PermissionGrantStore) CheckCommandLists(r Resource) (Access, bool) {
 	if r.Action == "command" || r.Action == "unsandboxed" {
@@ -154,11 +173,29 @@ func (s *PermissionGrantStore) DecideWithFallback(r Resource, fallback Access) A
 	if r.Internal || r.OrganizationBlocked || r.DisabledSkill || r.FileBlocked || (r.Action == "url" || r.Action == "read_url") && InternalURL(r.Target) {
 		return Deny
 	}
+	exact := r.RequireExactMatch
 	r.Normalize()
+	result := s.decideOne(r, fallback, exact)
+	if commandAction(r.Action) && strings.Contains(r.Target, `\`) {
+		if alt := unescapedCommand(r.Target); alt != r.Target {
+			r.Target = alt
+			r.Normalize()
+			result = min(result, s.decideOne(r, fallback, exact))
+		}
+	}
+	return result
+}
+func (s *PermissionGrantStore) decideOne(r Resource, fallback Access, exact bool) Access {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	access, matched := s.CheckCommandLists(r)
+	if exact && matched && access == Allow && !containsExact(s.CommandAllow, r.Target) {
+		matched = false
+	}
 	for _, g := range s.Effective {
+		if exact && g.Access == Allow && (ValidateGrant(g, r) != nil || g.Target != r.Target) {
+			continue
+		}
 		if matches(g, r) && (!matched || g.Access < access) {
 			access, matched = g.Access, true
 		}
@@ -167,6 +204,9 @@ func (s *PermissionGrantStore) DecideWithFallback(r Resource, fallback Access) A
 		return access
 	}
 	for _, g := range s.DefaultGrants {
+		if exact && g.Access == Allow && ValidateGrant(g, r) != nil {
+			continue
+		}
 		if matches(g, r) {
 			return g.Access
 		}
@@ -202,6 +242,7 @@ func PathAllowed(rel string, write bool) bool {
 
 // Reject links in protected subtrees as well as links crossing root boundaries.
 func Resolve(roots []string, path string, write bool) (string, error) {
+	path = ExpandHome(path)
 	if len(roots) == 0 || path == "" {
 		return "", errors.New("empty workspace or path")
 	}
@@ -228,4 +269,19 @@ func Resolve(roots []string, path string, write bool) (string, error) {
 		return path, nil
 	}
 	return "", errors.New("permission denied outside permitted paths")
+}
+
+// Expand only the current user's home. In particular, ~backup is literal.
+func ExpandHome(s string) string {
+	if s != "~" && !strings.HasPrefix(s, "~/") && !strings.HasPrefix(s, `~\`) {
+		return s
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return s
+	}
+	if len(s) == 1 {
+		return home
+	}
+	return filepath.Join(home, strings.ReplaceAll(s[2:], `\`, "/"))
 }

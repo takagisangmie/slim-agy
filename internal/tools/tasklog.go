@@ -25,11 +25,11 @@ type taskLog struct {
 	flush   func()
 }
 
-func (t *Task) startLog(roots []string) {
+func (t *Task) startLog(r *Runtime) {
 	name := filepath.Join(".agy-output", t.ID+".txt")
 	l := &taskLog{path: filepath.ToSlash(name)}
 	l.open = func() (io.WriteCloser, error) {
-		path, err := security.Resolve(roots, name, true)
+		path, err := r.outputPath(name)
 		if err != nil {
 			return nil, err
 		}

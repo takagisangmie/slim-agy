@@ -21,41 +21,41 @@ import (
 )
 
 type Args struct {
-	Includes, Excludes                                                  []string
-	Context, ContextLines, MaxDepth                                     int
-	OutputMode, Pattern                                                 string
-	Group                                                               string
-	Groups                                                              []string
-	Model, Fork, Title                                                  string
-	Steps                                                               []Step
-	Questions                                                           []Question
+	Includes, Excludes              []string
+	Context, ContextLines, MaxDepth int
+	OutputMode, Pattern             string
+	Group                           string
+	Groups                          []string
+	Model, Fork, Title              string
+	Steps                           []Step
+	Questions                       []Question
 	Definition
-	Path, Content, Target, Replacement                                  string
-	DirectoryPath, SearchDirectory                                      string
-	Paths                                                               []string
-	Overwrite, Append, AllowMultiple                                    bool
-	CaseInsensitive, IsRegex                                            bool
-	Edits                                                               []Hunk
-	ArtifactMetadata                                                    *ArtifactMetadata
-	StartLine, EndLine, ByteOffset, Offset                              int
-	Scope, Query, Type                                                  string
-	Queries                                                             []string
-	Limit, Count                                                        int
-	CommandLine, Cwd, Action, TaskID, Input, Script, ScriptPath         string
-	Args                                                                []string
-	IsDaemon, Sync, ExactTiming                                         bool
-	MaxTimeoutMs, WaitMsBeforeAsync, DurationSeconds, MaxIterations     int
-	CronExpression, Prompt, TimerCondition                              string
-	TypeName, Workspace, Role, Brief, Message, To, Recipient            string
-	AgentID, Channel, Focus, Grant                                      string
-	ConversationIds, Tasks                                              []string
-	N, Since, Seq                                                       int
-	Seqs                                                                []int
-	Async, MentionsOnly                                                 bool
-	Reversible                                                          *bool
-	Reason, Plan, Question, Summary, Server, ServerName, URI, Tool      string
-	ToolName, URL, Domain, SearchType, CountryCode, Kind                string
-	Arguments                                                           map[string]any
+	Path, Content, Target, Replacement                              string
+	DirectoryPath, SearchDirectory                                  string
+	Paths                                                           []string
+	Overwrite, Append, AllowMultiple                                bool
+	CaseInsensitive, IsRegex                                        bool
+	Edits                                                           []Hunk
+	ArtifactMetadata                                                *ArtifactMetadata
+	StartLine, EndLine, ByteOffset, Offset                          int
+	Scope, Query, Type                                              string
+	Queries                                                         []string
+	Limit, Count                                                    int
+	CommandLine, Cwd, Action, TaskID, Input, Script, ScriptPath     string
+	Args                                                            []string
+	IsDaemon, Sync, ExactTiming                                     bool
+	MaxTimeoutMs, WaitMsBeforeAsync, DurationSeconds, MaxIterations int
+	CronExpression, Prompt, TimerCondition                          string
+	TypeName, Workspace, Role, Brief, Message, To, Recipient        string
+	AgentID, Channel, Focus, Grant                                  string
+	ConversationIds, Tasks                                          []string
+	N, Since, Seq                                                   int
+	Seqs                                                            []int
+	Async, MentionsOnly                                             bool
+	Reversible                                                      *bool
+	Reason, Plan, Question, Summary, Server, ServerName, URI, Tool  string
+	ToolName, URL, Domain, SearchType, CountryCode, Kind            string
+	Arguments                                                       map[string]any
 }
 
 func Decode(input json.RawMessage) (Args, error) {
@@ -341,6 +341,10 @@ func (r *Runtime) execute(ctx context.Context, name string, v json.RawMessage) (
 	a, e := Decode(v)
 	if e != nil {
 		return Result{}, e
+	}
+	switch name {
+	case "read_file", "computer_sandbox_read", "write_file", "edit_file", "list_directory", "search_files", "grep_search":
+		a.Path = security.ExpandHome(a.Path)
 	}
 	sensitive := (name == "read_file" || name == "computer_sandbox_read") && sensitivity.IsSensitive(a.Path)
 	if sensitive && r.Record != nil {

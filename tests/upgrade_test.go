@@ -18,7 +18,7 @@ func TestACPCommandsAndLocalUsage(t *testing.T) {
 	root := t.TempDir()
 	var calls atomic.Int32
 	srv := mock(t, func(int, provider.Request) provider.Block { calls.Add(1); return message("unexpected") })
-	m := cascade.New(filepath.Join(root, ".agy-clone", "conversations"))
+	m := cascade.New(filepath.Join(stateAt(t, root, testHome(root)), "conversations"))
 	must(t, m.Store.Append("parent", "user", "some history"))
 	must(t, m.Store.Append("parent", "usage", provider.Usage{Input: 11, Output: 7}))
 	child, err := m.ForkConversation("parent")
@@ -85,7 +85,7 @@ func TestAdminPolicyCLI(t *testing.T) {
 	}
 	cmdACP := cli(root, "http://127.0.0.1:1", "acp")
 	cmdACP.Env = append(cmdACP.Env, "AGY_ADMIN_SETTINGS="+policy)
-	m := cascade.New(filepath.Join(root, ".agy-clone", "conversations"))
+	m := cascade.New(filepath.Join(stateAt(t, root, testHome(root)), "conversations"))
 	must(t, m.Store.Append("policy", "user", "test"))
 	cmdACP.Stdin = strings.NewReader(`{"jsonrpc":"2.0","method":"session/load","id":1,"params":{"sessionId":"policy"}}
 {"jsonrpc":"2.0","method":"session/prompt","id":2,"params":{"sessionId":"policy","prompt":"/skills"}}
@@ -112,7 +112,7 @@ func TestLogoutAndMissingDirectory(t *testing.T) {
 	authCLI(t, root, home, "", nil, "auth", "login", "--api-key", "offline-test-secret")
 	output := authCLI(t, root, home, "/logout\n/config\n/exit\n", nil, "--add-dir", "absent", "--add-dir", "./absent")
 	check(t, strings.Count(output, "skipping --add-dir") == 1 && strings.Contains(output, "absent") && strings.Contains(output, `"api_key_configured":false`) && !strings.Contains(output, "offline-test-secret"), output)
-	if _, err := os.Stat(filepath.Join(root, ".agy-clone", "auth.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(stateAt(t, root, home), "auth.json")); !os.IsNotExist(err) {
 		t.Fatal("workspace profile retained", err)
 	}
 }

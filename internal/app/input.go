@@ -56,6 +56,7 @@ type editor struct {
 	reader  *bufio.Reader
 	history []string
 	root    string
+	roots   []string
 	skipLF  bool
 }
 
@@ -85,8 +86,18 @@ func (e *editor) complete(line string) []string {
 		return nil
 	}
 	prefix := strings.TrimPrefix(line[start+1:], "\"")
+	if strings.HasPrefix(prefix, `~\`) {
+		prefix = strings.ReplaceAll(prefix, `\`, "/")
+	}
+	if prefix == "~" {
+		prefix = "~/"
+	}
 	dir, base := filepath.Split(prefix)
-	root, err := security.Resolve([]string{e.root}, filepath.Join(".", dir), false)
+	roots := e.roots
+	if len(roots) == 0 {
+		roots = []string{e.root}
+	}
+	root, err := security.Resolve(roots, filepath.Clean(security.ExpandHome(dir)), false)
 	if err != nil {
 		return nil
 	}
@@ -96,7 +107,7 @@ func (e *editor) complete(line string) []string {
 			continue
 		}
 		p := filepath.ToSlash(dir + item.Name())
-		if _, err := security.Resolve([]string{e.root}, p, false); err != nil {
+		if _, err := security.Resolve(roots, p, false); err != nil {
 			continue
 		}
 		if item.IsDir() {
@@ -186,9 +197,13 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 				redraw()
 			}
 		case 27:
-			if len(matches) > 0 && e.reader.Buffered() == 0 {
+			if e.reader.Buffered() == 0 || func() bool { b, _ := e.reader.Peek(1); return len(b) == 0 || b[0] != '[' && b[0] != 'O' }() {
+				if len(matches) > 0 {
+					buf = []rune(original)
+				} else if len(buf) > 0 && buf[0] == '!' {
+					buf = nil
+				}
 				matches = nil
-				buf = []rune(original)
 				redraw()
 				continue
 			}

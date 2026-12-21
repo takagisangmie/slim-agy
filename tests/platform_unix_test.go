@@ -72,7 +72,7 @@ func TestUnixProcessGroup(t *testing.T) {
 func TestUnixAuthModesAndStdin(t *testing.T) {
 	work, home := t.TempDir(), t.TempDir()
 	for _, global := range []bool{false, true} {
-		dir := filepath.Join(work, ".agy-clone")
+		dir := stateAt(t, work, home)
 		args := []string{"auth", "login", "--provider", "openai"}
 		if global {
 			dir = filepath.Join(home, ".agy-clone")

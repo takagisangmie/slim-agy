@@ -44,7 +44,7 @@ func must(t *testing.T, e error) {
 func runtimeAt(t *testing.T) *tools.Runtime {
 	t.Helper()
 	d := t.TempDir()
-	state := filepath.Join(d, ".agy-clone")
+	state := t.TempDir()
 	m := cascade.New(filepath.Join(state, "conversations"))
 	r := tools.New(m, "unit", state, []string{d})
 	t.Cleanup(func() {
@@ -278,6 +278,8 @@ func TestNoTelemetryOutbound(t *testing.T) {
 	llm := mock(t, func(int, provider.Request) provider.Block { return message("no-telemetry-ok") })
 	work := t.TempDir()
 	t.Chdir(work)
+	t.Setenv("HOME", testHome(work))
+	t.Setenv("USERPROFILE", testHome(work))
 	t.Setenv("ANTIGRAVITY_OTEL_ENABLED", "true")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.URL)
 	t.Setenv("ANTHROPIC_API_KEY", "local-only")

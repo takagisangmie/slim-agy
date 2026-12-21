@@ -60,7 +60,7 @@ func (e *Engine) environment(r *tools.Runtime) (environment, error) {
 		}
 		h = environment{}
 	}
-	assets := plugins.LoadActiveAssets(e.State, e.Roots)
+	assets := plugins.LoadActiveAssets(e.profile(), e.Roots)
 	if e.Admin.feature("skills") {
 		r.Skills = skills.Discover(r.Roots[0])
 		seenSkill := map[string]bool{}
@@ -76,7 +76,7 @@ func (e *Engine) environment(r *tools.Runtime) (environment, error) {
 	}
 	if h.Root == "" {
 		root := r.Roots[0]
-		rules := harness.LoadRules(filepath.Join(e.State, "global"), root, 16384)
+		rules := harness.LoadRules(filepath.Join(root, ".agy-clone", "global"), root, 16384)
 		for _, dir := range assets.RuleDirs {
 			rules = append(rules, harness.LoadRules("", dir, 16384)...)
 		}

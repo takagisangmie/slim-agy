@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -19,6 +20,21 @@ type approvalStore struct {
 func (s *approvalStore) reset() { s.mu.Lock(); defer s.mu.Unlock(); s.approved = nil }
 
 func (e *Engine) review(name string, a tools.Args, msg string, manual bool) error {
+	return e.reviewRequest(name, a, msg, manual, security.Resource{}, false)
+}
+
+func (e *Engine) hasApproval(res security.Resource) bool {
+	e.approvals.mu.Lock()
+	defer e.approvals.mu.Unlock()
+	for _, raw := range e.Config.ExactApprovals {
+		g, err := security.ParseGrant(security.Allow, raw)
+		if err == nil && g.Action == res.Action && g.Target == res.Target && security.ValidateGrant(g, security.Resource{Action: res.Action, Target: res.Target, RequireExactMatch: true}) == nil {
+			return true
+		}
+	}
+	return false
+}
+func (e *Engine) reviewRequest(name string, a tools.Args, msg string, manual bool, res security.Resource, persist bool) error {
 	store := &e.approvals
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -63,12 +79,56 @@ func (e *Engine) review(name string, a tools.Args, msg string, manual bool) erro
 		store.approved = map[[32]byte]bool{}
 	}
 	prompt := fmt.Sprintf("%s\n%s %s in %s\n[y] once / [s] session (%s) / [e] edit / [n reason] deny > ", msg, name, tools.Preview(detail), dir, scope)
+
+	suggestion := res.Target
+	if name == "run_command" {
+		suggestion = security.CommandSuggestion(suggestion)
+	}
+	if persist {
+		prompt = fmt.Sprintf("[a] always allow exact %s(%s)\n%s", res.Action, suggestion, prompt)
+	}
 	answer, err := e.Ask(plain(security.Redact(prompt)))
 	if err != nil {
 		return err
 	}
 	choice, rest, _ := strings.Cut(strings.TrimSpace(answer), " ")
 	switch strings.ToLower(choice) {
+	case "a", "always":
+		if !persist {
+			return errors.New("persistent approval unavailable for this request")
+		}
+		res.RequireExactMatch = true
+		if rest == "" {
+			rest = res.Action + "(" + res.Target + ")"
+		}
+		g, err := security.ParseGrant(security.Allow, rest)
+		if err != nil {
+			return err
+		}
+		if err = security.ValidateGrant(g, res); err != nil {
+			return err
+		}
+		if security.Redact(rest) != rest {
+			return errors.New("cannot persist sensitive arguments")
+		}
+		// Only the selected rule may be promoted from this invocation.
+		disk := &Engine{State: e.State}
+		if err = disk.loadSettings(); err != nil {
+			return err
+		}
+		list := disk.Config.ExactApprovals
+		if !slices.Contains(list, rest) {
+			if err = e.saveSetting("exactApprovals", append(list, rest)); err != nil {
+				return err
+			}
+		}
+		if !slices.Contains(e.Config.ExactApprovals, rest) {
+			e.Config.ExactApprovals = append(slices.Clone(e.Config.ExactApprovals), rest)
+		}
+		if g.Action != res.Action {
+			return errors.New("read permission saved, write declined")
+		}
+		return nil
 	case "y", "yes":
 		return nil
 	case "s", "session":

@@ -29,22 +29,24 @@ import (
 )
 
 type Options struct {
-	ModeSet, ModelSet                                                                   bool
-	AllTools, PromptInteractive, Fork, DisableSlash, Stdio, DisableTelemetry, JSONOut   bool
-	MaxTokens, Window                                                                   int
-	APIKey, BaseURL, Provider, Agent                                                    string
-	Global                                                                              bool
-	Print, Sandbox, Skip, Continue, Help, Version                                       bool
-	Input, Output, Schema, Mode, Effort, Model, Conversation, Settings, LogFile         string
-	Timeout                                                                             time.Duration
-	Dirs                                                                                []string
+	Project                                                                           string
+	NewProject                                                                        bool
+	ModeSet, ModelSet                                                                 bool
+	AllTools, PromptInteractive, Fork, DisableSlash, Stdio, DisableTelemetry, JSONOut bool
+	MaxTokens, Window                                                                 int
+	APIKey, BaseURL, Provider, Agent                                                  string
+	Global                                                                            bool
+	Print, Sandbox, Skip, Continue, Help, Version                                     bool
+	Input, Output, Schema, Mode, Effort, Model, Conversation, Settings, LogFile       string
+	Timeout                                                                           time.Duration
+	Dirs                                                                              []string
 }
 
 func getJSON(s string) (string, error) {
 	if json.Valid([]byte(s)) {
 		return s, nil
 	}
-	b, e := os.ReadFile(s)
+	b, e := readRegular(security.ExpandHome(s))
 	if e != nil {
 		return "", errors.New("expected JSON or readable file")
 	}
@@ -89,6 +91,8 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	fs.StringVar(&o.Schema, "json-schema", "", "JSON schema or path")
 	fs.DurationVar(&o.Timeout, "print-timeout", 0, "print deadline, 0s disables")
 	fs.StringVar(&o.Mode, "mode", "accept-edits", "accept-edits, auto or plan")
+	fs.StringVar(&o.Project, "project", "", "local project name or ID within this workspace")
+	fs.BoolVar(&o.NewProject, "new-project", false, "start a new local project and print its ID")
 	fs.BoolVar(&o.Sandbox, "sandbox", false, "require sandbox or explicit review")
 	fs.BoolVar(&o.Skip, "dangerously-skip-permissions", false, "skip ordinary permission prompts")
 	fs.StringVar(&o.Effort, "effort", "", "none, low, medium, high, xhigh or max")
@@ -108,7 +112,7 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 		fs.StringVar(&o.Conversation, k, "", "resume a conversation ID")
 	}
 	fs.BoolVar(&o.Fork, "fork", false, "fork the resumed conversation into a new session")
-	fs.StringVar(&o.Settings, "settings", "", "JSON settings or path")
+	fs.StringVar(&o.Settings, "settings", "", "session-only JSON settings or path")
 	for _, k := range []string{"log-file", "cli_log_file"} {
 		fs.StringVar(&o.LogFile, k, "", "write redacted diagnostics")
 	}
@@ -161,6 +165,11 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 			}
 			continue
 		}
+		if eq && (key == "i" || key == "prompt-interactive") && value != "true" && value != "false" {
+			flags = append(flags, "-i")
+			rest = append(rest, value)
+			continue
+		}
 		if eq && slices.Contains([]string{"prompt", "p", "print"}, key) {
 			flags = append(flags, "-p")
 			rest = append(rest, value)
@@ -186,6 +195,9 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 			o.ModelSet = true
 		}
 	})
+	if o.NewProject && o.Project != "" {
+		return o, nil, errors.New("--new-project and --project are mutually exclusive")
+	}
 	if o.Help || !o.Print && len(rest) > 0 && rest[0] == "help" {
 		o.Help = true
 		fs.Usage()
@@ -227,9 +239,13 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	state := filepath.Join(root, ".agy-clone")
-	if st, e := os.Lstat(state); e == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0) {
+	repoConfig := filepath.Join(root, ".agy-clone")
+	if st, e := os.Lstat(repoConfig); e == nil && (!st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0) {
 		return errors.New("invalid state directory")
+	}
+	state, err := projectState(root)
+	if err != nil {
+		return err
 	}
 	admin, err := loadAdmin()
 	if err != nil {
@@ -260,7 +276,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if authCommand && rest[1] == "logout" {
 		return logout(state, o.Global)
 	}
-	auth, err := resolveAuth(o, state)
+	auth, err := resolveAuth(o, state, repoConfig)
 	if err != nil {
 		if o.Print && !o.DisableSlash && len(rest) > 0 && isReadOnlyPrintSlash(strings.Join(rest, " ")) {
 			auth = credentials{Provider: "anthropic", Model: first(o.Model, "deepseek/deepseek-v4.1-flash"), Source: "none"}
@@ -278,7 +294,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				if err != nil {
 					return err
 				}
-				auth, err = resolveAuth(o, state)
+				auth, err = resolveAuth(o, state, repoConfig)
 				if err != nil {
 					return err
 				}
@@ -294,8 +310,19 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	o.Model = auth.Model
 	o.APIKey = ""
+	profile := state
+	if o.NewProject {
+		o.Project = cascade.ID()
+		fmt.Fprintln(stderr, "Created local project", o.Project)
+	}
+	if o.Project != "" {
+		state, err = scopeProject(state, o.Project)
+		if err != nil {
+			return err
+		}
+	}
 	m := cascade.New(filepath.Join(state, "conversations"))
-	e := &Engine{Admin: admin, Options: o, Auth: auth, Client: auth.client(), Roots: []string{root}, State: state, Manager: m}
+	e := &Engine{Admin: admin, Options: o, Auth: auth, Client: auth.client(), Roots: []string{root}, State: state, Profile: profile, Manager: m}
 	e.Roots, err = workspaceRoots(root, o.Dirs, stderr)
 	if err != nil {
 		return err
@@ -305,6 +332,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		if err != nil {
 			return err
 		}
+	}
+	if err = e.loadSettings(); err != nil {
+		return err
 	}
 	if o.Settings != "" {
 		raw, err := getJSON(o.Settings)
@@ -337,24 +367,25 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if !admin.feature("hooks") {
 		e.Config.Hooks = nil
 	}
-	mcpFile := filepath.Join(state, "mcp.json")
+	mcpFile := filepath.Join(profile, "mcp.json")
 	saved, err := e.Config.loadServers(root, mcpFile)
 	if err != nil {
 		return err
 	}
+	e.refreshPluginServers()
 	defer e.closeServers()
 	if err = e.setup(); err != nil {
 		return err
 	}
 	if o.LogFile != "" {
-		f, err := os.OpenFile(o.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		f, err := os.OpenFile(security.ExpandHome(o.LogFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
 		e.Log = func(s string) { fmt.Fprintln(f, security.Redact(s)) }
 	}
-	if o.Print || o.Input == "stream-json" || len(rest) > 0 && rest[0] != "resume" {
+	if !o.PromptInteractive && (o.Print || o.Input == "stream-json" || len(rest) > 0 && rest[0] != "resume") {
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
@@ -423,16 +454,16 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			for _, t := range r.Registry().Schemas(e.Mode == "plan", r.Remote) {
 				names = append(names, t.Name)
 			}
-			srv := acp.Server{Manager: m, Run: e.acpRun, Commands: e.acpCommands(), Tools: names, Cancel: func(id string) { e.runtime(id).CloseMCP() }}
+			srv := acp.Server{Manager: m, Run: e.acpRun, Commands: e.acpCommands(), Tools: names, Cancel: func(id string) { r := e.runtime(id); r.CancelTasks(); r.CloseMCP() }}
 			return srv.Serve(ctx, in, out)
 		case "conversations", "sessions":
 			return e.manageConversations(rest[1:], o.Conversation, out)
 		case "mcp":
 			return e.manageServers(rest[1:], saved, mcpFile, out)
 		case "models":
-			fmt.Fprintln(out, security.MaskSecrets(e.Model))
+			fmt.Fprintln(out, safeField(e.Model))
 			if e.Config.PlannerModel != "" && e.Config.PlannerModel != e.Model {
-				fmt.Fprintln(out, security.MaskSecrets(e.Config.PlannerModel))
+				fmt.Fprintln(out, safeField(e.Config.PlannerModel))
 			}
 			return nil
 		case "agent", "agents", "usage":
@@ -496,13 +527,10 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	defer m.CancelTree(id)
 	if o.PromptInteractive {
-		prompt := strings.Join(rest, " ")
-		if strings.TrimSpace(prompt) != "" {
-			if err := e.streamTurn(ctx, id, prompt, out); err != nil {
-				return err
-			}
+		if strings.TrimSpace(strings.Join(rest, " ")) != "" && e.Auth.Key == "" {
+			return errors.New("sign in before sending an interactive prompt")
 		}
-		return e.repl(ctx, id, in, out)
+		return e.repl(ctx, id, in, out, strings.Join(rest, " "))
 	}
 	if o.Print || len(rest) > 0 || o.Input == "stream-json" {
 		enc := json.NewEncoder(out)
@@ -611,7 +639,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		}
 		return err
 	}
-	return e.repl(ctx, id, in, out)
+	return e.repl(ctx, id, in, out, "")
 }
 func textSteps(out io.Writer) func(string, string) {
 	return func(kind, s string) {
@@ -698,8 +726,8 @@ func (e *Engine) usage(ids []string, out io.Writer) error {
 	}
 	return json.NewEncoder(out).Encode(sum)
 }
-func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Writer) error {
-	defer func() { e.Manager.CancelTree(id) }()
+func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Writer, initial string) error {
+	defer func() { e.leaveSession(id); e.input = nil }()
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, os.Interrupt)
 	defer signal.Stop(interrupt)
@@ -715,16 +743,38 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 	if tty {
 		ed.pending = pendingPaste(input)
 	}
+	if input != nil {
+		if st, err := input.Stat(); err == nil && (tty || st.Mode()&os.ModeNamedPipe != 0) {
+			e.input = &turnInput{file: input, tty: tty}
+			ed.reader = bufio.NewReader(e.input)
+			sc = bufio.NewScanner(e.input)
+			sc.Buffer(nil, 16<<20)
+			sc.Split(splitInput)
+		}
+	}
 	if tty && colored(out) {
 		fmt.Fprint(out, "\x1b[?2004h")
 		defer fmt.Fprint(out, "\x1b[?2004l")
 	}
 	e.Ask = func(msg string) (string, error) {
+		if e.input != nil {
+			defer e.input.pause()()
+		}
 		fmt.Fprint(out, msg)
 		if !sc.Scan() {
 			return "", io.EOF
 		}
-		return strings.TrimSpace(sc.Text()), nil
+		line := strings.TrimSpace(sc.Text())
+		if e.input != nil && e.input.queueSwitch(line) {
+			return "", context.Canceled
+		}
+		return line, nil
+	}
+	if strings.TrimSpace(initial) != "" {
+		err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, initial, out) })
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
 	}
 	for {
 		if ctx.Err() != nil {
@@ -732,14 +782,22 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		}
 		prompt := paint(out, "1;36", "agy> ")
 		if colored(out) && os.Getenv("AGY_NO_STATUS") == "" {
+			if line, err := e.statusLine(ctx, id); err != nil {
+				fmt.Fprintln(out, "statusLine:", safeField(err.Error()))
+			} else if line != "" {
+				fmt.Fprintln(out, line)
+			}
 			history, _ := e.history(id)
-			prompt = paint(out, "36", fmt.Sprintf("[%s %s ~%dt] ", e.Mode, security.MaskSecrets(e.Model), harness.EstimateTokens(history))) + prompt
+			prompt = paint(out, "36", fmt.Sprintf("[%s %s ~%dt] ", e.Mode, safeField(e.Model), harness.EstimateTokens(history))) + prompt
 		}
 		var line string
 		var err error
-		if tty && e.Output == "text" {
+		if e.input != nil && e.input.next != "" {
+			line, e.input.next = e.input.next, ""
+		} else if tty && e.Output == "text" {
 			if restore, ok := inputMode(input); ok {
 				fmt.Fprint(out, prompt)
+				ed.roots = e.Roots
 				line, err = ed.read(out, prompt)
 				restore()
 			} else {
@@ -849,7 +907,9 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				fmt.Fprintln(out, "expected /logout [--global]")
 				continue
 			}
-			if err = logout(e.State, arg == "--global"); err != nil {
+			e.leaveSession(id)
+			ed.history = nil
+			if err = logout(e.profile(), arg == "--global"); err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 				continue
 			}
@@ -870,14 +930,16 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				}
 
 			}
-			auth, err := resolveAuth(opts, e.State)
+			auth, err := resolveAuth(opts, e.profile(), filepath.Join(e.Roots[0], ".agy-clone"))
 			if err == nil {
-				err = auth.save(e.State, opts.Global)
+				err = auth.save(e.profile(), opts.Global)
 			}
 			if err != nil {
 				fmt.Fprintln(out, security.Redact(err.Error()))
 				continue
 			}
+			e.leaveSession(id)
+			ed.history = nil
 			e.Auth, e.Client, e.Model = auth, auth.client(), auth.Model
 			e.configureWindow()
 			if err = e.saveState(id); err != nil {
@@ -921,7 +983,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 					return err
 				}
 			}
-			fmt.Fprintln(out, security.MaskSecrets(e.Model))
+			fmt.Fprintln(out, safeField(e.Model))
 		case "/effort":
 			if slices.Contains([]string{"none", "low", "medium", "high", "xhigh", "max"}, arg) {
 				e.Effort = arg
@@ -954,7 +1016,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 }
 
 func versionLine() string {
-	return version.Version + " adds /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
+	return version.Version + " adds local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
 }
 
 func (e *Engine) printAgents(id string, out io.Writer) error {
@@ -1061,7 +1123,7 @@ func workspaceRoots(root string, dirs []string, stderr io.Writer) ([]string, err
 		if strings.TrimSpace(dir) == "" {
 			return nil, errors.New("invalid --add-dir: empty directory")
 		}
-		abs, err := filepath.Abs(dir)
+		abs, err := filepath.Abs(security.ExpandHome(strings.Trim(dir, `"`)))
 		if err != nil {
 			return nil, fmt.Errorf("invalid --add-dir %q: %w", dir, err)
 		}

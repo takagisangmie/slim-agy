@@ -84,7 +84,7 @@ func TestCustomKeySessionRedaction(t *testing.T) {
 	authCLI(t, dir, home, "", nil, "auth", "login", "--api-key", key, "--base-url", srv.URL+"/custom/chat/completions", "--model", "unit")
 	out := authCLI(t, dir, home, "", nil, "-p", "test "+key, "--log-file", "run.log", "--output-format", "stream-json")
 	check(t, !strings.Contains(out, "odd.$") && strings.Contains(out, "completed"), "output leak")
-	paths, _ := filepath.Glob(filepath.Join(dir, ".agy-clone", "conversations", "*", "*.jsonl"))
+	paths, _ := filepath.Glob(filepath.Join(stateAt(t, dir, home), "conversations", "*", "*.jsonl"))
 	check(t, len(paths) == 3, "missing transcripts")
 	for _, p := range append(paths, filepath.Join(dir, "run.log")) {
 		b, err := os.ReadFile(p)

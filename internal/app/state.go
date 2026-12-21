@@ -1,8 +1,8 @@
 package app
 
 import (
+	"agy/internal/acp"
 	"agy/internal/cascade"
-	"agy/internal/security"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,7 +49,7 @@ func (e *Engine) resumeState(id string, steps []cascade.Step, out io.Writer) err
 			return err
 		}
 	}
-	fmt.Fprintf(out, "Resumed %s mode=%s (%s) model=%s (%s). Session approvals reset.\n", id, e.Mode, mode, security.Redact(e.Model), model)
+	fmt.Fprintf(out, "Resumed %s mode=%s (%s) model=%s (%s). Session approvals reset.\n", id, e.Mode, mode, safeField(e.Model), model)
 	return nil
 }
 
@@ -60,7 +60,8 @@ func (e *Engine) acpRun(ctx context.Context, id, prompt string, emit func(string
 	if err != nil {
 		return "", err
 	}
-	local := &Engine{Options: e.Options, Admin: e.Admin, Config: e.Config, Manager: e.Manager, Client: e.Client, Roots: e.Roots, State: e.State, Log: e.Log}
+	local := &Engine{Options: e.Options, Admin: e.Admin, Config: e.Config, Manager: e.Manager, Client: e.Client, Roots: e.Roots, State: e.State, Profile: e.Profile, Log: e.Log}
+	local.Ask = acp.Ask(ctx)
 	if err = local.setup(); err != nil {
 		return "", err
 	}

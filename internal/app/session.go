@@ -6,7 +6,6 @@ import (
 	"agy/internal/custom"
 	"agy/internal/harness"
 	"agy/internal/hooks"
-	"agy/internal/mcp"
 	"agy/internal/plugins"
 	"agy/internal/provider"
 	"agy/internal/security"
@@ -18,12 +17,16 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 )
 
 type Settings struct {
+	ExactApprovals                                                                                  []string
+	StatusLine                                                                                      struct{ Type, Command string }
 	MCPServers                                                                                      servers
 	Python                                                                                          string
 	PlannerModel, PlannerEffort, SystemPrompt, Goal                                                 string
@@ -38,6 +41,9 @@ func decodeSettings(b []byte, cfg *Settings) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(b, &fields); err != nil {
 		return err
+	}
+	if fields == nil {
+		return errors.New("expected settings object")
 	}
 	normalized := map[string]json.RawMessage{}
 	local := servers{}
@@ -92,23 +98,25 @@ func decodeSettings(b []byte, cfg *Settings) error {
 }
 
 type Engine struct {
-	planLocked bool
-	approvals  approvalStore
-	Admin      adminSettings
+	planLocked    bool
+	input         *turnInput
+	pluginServers []string
+	approvals     approvalStore
+	Admin         adminSettings
 	Options
-	Auth     credentials
-	Config   Settings
-	Manager  *cascade.CascadeManager
-	Client   provider.Client
-	Roots    []string
-	State    string
-	Grants   security.PermissionGrantStore
-	Ask      func(string) (string, error)
-	Log      func(string)
-	LastBTW  string
-	mu       sync.Mutex
-	sessions map[string]*tools.Runtime
-	headers  map[string]environment
+	Auth           credentials
+	Config         Settings
+	Manager        *cascade.CascadeManager
+	Client         provider.Client
+	Roots          []string
+	State, Profile string
+	Grants         security.PermissionGrantStore
+	Ask            func(string) (string, error)
+	Log            func(string)
+	LastBTW        string
+	mu             sync.Mutex
+	sessions       map[string]*tools.Runtime
+	headers        map[string]environment
 }
 
 func (e *Engine) configureWindow() {
@@ -243,10 +251,14 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		}
 		msg = reason + " Review unsandboxed execution. " + msg
 	}
+	persist := !manual && e.Mode != "plan" && (name == "run_command" && a.Cwd == "" && a.Input == "" || name == "read_file" || name == "write_file" || name == "edit_file")
+	if persist && e.Grants.DecideWithFallback(res, security.Allow) == security.Allow && e.hasApproval(res) {
+		return nil
+	}
 	if e.Ask == nil {
 		return errors.New("approval required. " + msg)
 	}
-	return e.review(name, a, msg, manual)
+	return e.reviewRequest(name, a, msg, manual, res, persist)
 }
 func (e *Engine) runtime(id string) *tools.Runtime {
 	e.mu.Lock()
@@ -349,7 +361,7 @@ func (e *Engine) compact(ctx context.Context, id string, focus ...string) error 
 	return e.Manager.Store.Append(id, "checkpoint", c)
 }
 func (e *Engine) applyPluginAssets(r *tools.Runtime) plugins.ActiveAssets {
-	assets := plugins.LoadActiveAssets(e.State, e.Roots)
+	assets := plugins.LoadActiveAssets(e.profile(), e.Roots)
 	for _, a := range assets.Agents {
 		r.Team.Definitions[a.Name] = tools.Definition{
 			Name:                a.Name,
@@ -359,30 +371,6 @@ func (e *Engine) applyPluginAssets(r *tools.Runtime) plugins.ActiveAssets {
 			EnableSubagentTools: a.EnableSubagentTools,
 			EnableMCPTools:      a.EnableMCPTools,
 			Hidden:              a.Hidden,
-		}
-	}
-	if len(assets.MCPServers) > 0 {
-		if r.LocalServers == nil {
-			r.LocalServers = map[string]mcp.Config{}
-		}
-		if r.Remote == nil {
-			r.Remote = map[string]string{}
-		}
-		if r.MCPServers == nil {
-			r.MCPServers = map[string]string{}
-		}
-		for k, v := range assets.MCPServers {
-			if _, exists := r.LocalServers[k]; !exists && v.Command != "" {
-				r.LocalServers[k] = v
-			}
-			if _, exists := r.Remote[k]; !exists {
-				target := v.URL
-				if target == "" {
-					target = "stdio:" + v.Command
-				}
-				r.Remote[k] = target
-				r.MCPServers[k] = target
-			}
 		}
 	}
 	return assets
@@ -399,7 +387,7 @@ func (e *Engine) discoverAllSkills(id string) []skills.Skill {
 			}
 		}
 	}
-	for _, s := range plugins.LoadActiveAssets(e.State, e.Roots).Skills {
+	for _, s := range plugins.LoadActiveAssets(e.profile(), e.Roots).Skills {
 		if !seen[s.Name] {
 			seen[s.Name] = true
 			all = append(all, s)
@@ -492,6 +480,11 @@ func (e *Engine) btw(ctx context.Context, id, question string, out io.Writer) er
 	if question == "" {
 		return errors.New("Usage: /btw <question>")
 	}
+	ctx, release, err := e.Manager.AcquireExecution(ctx, id, "")
+	if err != nil {
+		return err
+	}
+	defer release()
 	r := e.runtime(id)
 	history, err := e.restore(id, nil)
 	if err != nil {
@@ -520,6 +513,9 @@ func (e *Engine) btw(ctx context.Context, id, question string, out io.Writer) er
 	res, err := e.Client.Generate(ctx, req, nil)
 	if err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	ans := security.MaskSecrets(res.Text())
 	e.LastBTW = ans
@@ -781,7 +777,15 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	return answer, err
 }
 func DefaultClient() provider.Client {
-	c, _ := resolveAuth(Options{}, ".agy-clone")
+	root, err := os.Getwd()
+	if err != nil {
+		return provider.Client{}
+	}
+	state, err := projectState(root)
+	if err != nil {
+		return provider.Client{}
+	}
+	c, _ := resolveAuth(Options{}, state, filepath.Join(root, ".agy-clone"))
 	return c.client()
 }
 
@@ -807,7 +811,7 @@ func (e *Engine) bindAgents(r *tools.Runtime) {
 		if err := r.Record("agent", map[string]string{"id": childID, "role": d.Name, "workspace": dir}); err != nil {
 			return "", err
 		}
-		worker := &Engine{Admin: e.Admin, Options: opts, Config: cfg, Manager: e.Manager, Client: client, Roots: child.Roots, State: r.State, Log: e.Log}
+		worker := &Engine{Admin: e.Admin, Options: opts, Config: cfg, Manager: e.Manager, Client: client, Roots: child.Roots, State: r.State, Profile: e.Profile, Log: e.Log}
 		worker.Model = r.Team.ModelFor(childID, opts.Model)
 		worker.Config.PlannerModel = ""
 		if err := worker.setup(); err != nil {

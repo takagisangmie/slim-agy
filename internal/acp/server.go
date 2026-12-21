@@ -12,6 +12,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Command struct {
@@ -23,6 +24,7 @@ type Command struct {
 
 type progressKey struct{}
 type progress struct {
+	ask   func(string) (string, error)
 	tool  func(string, string, string, string)
 	usage provider.Usage
 }
@@ -65,7 +67,20 @@ type Server struct {
 	Manager  *cascade.CascadeManager
 	Run      func(context.Context, string, string, func(string, string)) (string, error)
 }
+
+func Ask(ctx context.Context) func(string) (string, error) {
+	if p, ok := ctx.Value(progressKey{}).(*progress); ok {
+		return p.ask
+	}
+	return nil
+}
+
 type request struct {
+	Result struct {
+		Answer  string                             `json:"answer"`
+		Outcome struct{ Outcome, OptionID string } `json:"outcome"`
+	} `json:"result"`
+	Error   json.RawMessage `json:"error"`
 	Version string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method"`
@@ -106,10 +121,37 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	known := map[string]bool{}
 	var activeMu sync.Mutex
 	active := map[string]context.CancelFunc{}
-	for sc.Scan() {
+	pending := map[string]chan request{}
+	stopSession := func(id string) {
+		activeMu.Lock()
+		if cancel := active[id]; cancel != nil {
+			cancel()
+		}
+		activeMu.Unlock()
+		s.Manager.CancelTree(id)
+		if s.Cancel != nil {
+			s.Cancel(id)
+		}
+	}
+	// Closing a transport releases a blocked Scanner as well as prompt waiters.
+	if closer, ok := in.(io.ReadCloser); ok {
+		stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
+		defer stop()
+	}
+	stopping := false
+	for !stopping && sc.Scan() {
 		var q request
 		if json.Unmarshal(sc.Bytes(), &q) != nil {
 			fail(nil, -32700, "parse error")
+			continue
+		}
+		if q.Version == "2.0" && q.Method == "" && q.ID != nil {
+			activeMu.Lock()
+			if ch := pending[string(q.ID)]; ch != nil {
+				delete(pending, string(q.ID))
+				ch <- q
+			}
+			activeMu.Unlock()
 			continue
 		}
 		if q.Version != "2.0" || q.Method == "" {
@@ -142,21 +184,19 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			known[id] = true
 			ok(q.ID, obj{"sessionId": id})
 			announce(id)
-		case "session/cancel", "cancel":
+		case "shutdown", "exit":
+			stopping = true
+			ok(q.ID, obj{})
+		case "session/cancel", "cancel", "session/close":
 			if !known[id] {
 				if q.ID != nil {
 					fail(q.ID, -32602, "unknown session")
 				}
 				continue
 			}
-			activeMu.Lock()
-			if cancel := active[id]; cancel != nil {
-				cancel()
-			}
-			s.Manager.CancelTree(id)
-			activeMu.Unlock()
-			if s.Cancel != nil {
-				s.Cancel(id)
+			stopSession(id)
+			if q.Method == "session/close" {
+				delete(known, id)
 			}
 			ok(q.ID, obj{})
 		case "session/prompt":
@@ -231,6 +271,45 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 					}
 					write(obj{"jsonrpc": "2.0", "method": "session/update", "params": obj{"sessionId": id, "update": security.RedactACP(update)}})
 				}}
+				p.ask = func(msg string) (string, error) {
+					rid := "agy-" + cascade.ID()
+					key := "\"" + rid + "\""
+					ch := make(chan request, 1)
+					activeMu.Lock()
+					if turn.Err() != nil {
+						activeMu.Unlock()
+						return "", turn.Err()
+					}
+					pending[key] = ch
+					activeMu.Unlock()
+					defer func() { activeMu.Lock(); delete(pending, key); activeMu.Unlock() }()
+					method := "session/ask_question"
+					params := obj{"sessionId": id, "question": security.Redact(msg)}
+					if strings.Contains(msg, "[y] once") || strings.HasSuffix(msg, "[y/N] ") {
+						method = "session/request_permission"
+						params = obj{"sessionId": id, "toolCall": obj{"toolCallId": rid, "title": security.Redact(msg)}, "options": []obj{{"optionId": "once", "name": "Allow once", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}
+					}
+					write(obj{"jsonrpc": "2.0", "method": method, "id": rid, "params": params})
+					select {
+					case <-turn.Done():
+						return "", turn.Err()
+					case reply := <-ch:
+						if turn.Err() != nil {
+							return "", turn.Err()
+						}
+						if reply.Error != nil {
+							return "", errors.New("client declined prompt")
+						}
+						if method == "session/ask_question" {
+							return reply.Result.Answer, nil
+						}
+						choice := reply.Result.Outcome
+						if choice.Outcome == "selected" && choice.OptionID == "once" {
+							return "y", nil
+						}
+						return "n", nil
+					}
+				}
 				result, e := s.prompt(context.WithValue(turn, progressKey{}, p), id, prompt, emit)
 				activeMu.Lock()
 				delete(active, id)
@@ -254,7 +333,24 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			fail(q.ID, -32601, "method not found")
 		}
 	}
-	wg.Wait()
+	// On ordinary EOF let already-dispatched local queries drain briefly.
+	// Explicit shutdown and session/close never wait for client input.
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	if !stopping && ctx.Err() == nil && sc.Err() == nil {
+		select {
+		case <-done:
+		case <-time.After(150 * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
+	for id := range known {
+		stopSession(id)
+	}
+	<-done
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return sc.Err()
 }
 

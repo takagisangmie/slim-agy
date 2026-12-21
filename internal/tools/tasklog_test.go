@@ -15,8 +15,12 @@ import (
 func TestTaskLogIncrementalUTF8(t *testing.T) {
 	root := t.TempDir()
 	task := &Task{ID: "test"}
-	task.startLog([]string{root})
-	path := filepath.Join(root, task.log.path)
+	r := &Runtime{ID: "unit", State: root}
+	task.startLog(r)
+	path, err := r.outputPath(task.log.path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	security.RegisterSecret("unique-fragment-secret-123")
 	write := func(data string) {
 		n, err := task.Write([]byte(data))
@@ -106,9 +110,9 @@ func TestTaskLogBackoffAndPartialWrites(t *testing.T) {
 }
 func TestTaskLogPollingReusesCursor(t *testing.T) {
 	root := t.TempDir()
-	r := &Runtime{Roots: []string{root}}
+	r := &Runtime{ID: "unit", State: root}
 	task := &Task{ID: "t", done: make(chan struct{})}
-	task.startLog(r.Roots)
+	task.startLog(r)
 	data := strings.Repeat("a", 10000) + "\nend"
 	_, _ = task.Write([]byte(data))
 	task.closeLog()
@@ -119,8 +123,37 @@ func TestTaskLogPollingReusesCursor(t *testing.T) {
 			t.Fatal(err, len(v.Text))
 		}
 	}
-	files, err := os.ReadDir(filepath.Join(root, ".agy-output"))
+	files, err := os.ReadDir(filepath.Join(root, "outputs", r.ID))
 	if err != nil || len(files) != 1 {
 		t.Fatal(files, err)
+	}
+}
+
+func TestOutputPagesAreSessionPrivate(t *testing.T) {
+	r := &Runtime{ID: "first", State: t.TempDir(), Roots: []string{t.TempDir()}}
+	result, err := r.limit(strings.Repeat("a", 2*ReadLimit) + "tail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ref, _ := strings.Cut(result.Text, "Path=")
+	ref, _, _ = strings.Cut(ref, " ")
+	page, err := r.file("read_file", Args{Path: ref, ByteOffset: ReadLimit})
+	if err != nil || !strings.Contains(page.Text, "Path="+ref+" ") || strings.Contains(page.Text, r.State) {
+		t.Fatal("invalid continuation", err)
+	}
+	for _, path := range []string{".agy-output/../auth.txt", ".agy-output/sub/file.txt", ".agy-output/../../auth.json"} {
+		if _, err = r.outputPath(path); err == nil {
+			t.Fatal(path)
+		}
+	}
+	if _, err = r.file("write_file", Args{Path: ref, Content: "overwrite"}); err == nil {
+		t.Fatal("wrote virtual output")
+	}
+	r.ID = "second"
+	if _, err = r.file("read_file", Args{Path: ref}); !os.IsNotExist(err) {
+		t.Fatal("cross-session read", err)
+	}
+	if entries, err := os.ReadDir(r.Roots[0]); err != nil || len(entries) > 0 {
+		t.Fatal(entries, err)
 	}
 }

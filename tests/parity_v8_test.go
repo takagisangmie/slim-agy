@@ -235,7 +235,7 @@ func TestNoFalseImageCompaction(t *testing.T) {
 func TestCLIAlignedFlagsAndSubcommands(t *testing.T) {
 	root := t.TempDir()
 	// Rule discovery in ~/.gemini/GEMINI.md and .agents/rules/
-	home := filepath.Join(root, ".test-home")
+	home := testHome(root)
 	fixture(t, home, ".gemini/GEMINI.md", "rule-home-gemini")
 	fixture(t, root, ".agents/rules/extra.md", "rule-agents-dir")
 	var seenModel, seenSys string
@@ -258,7 +258,7 @@ func TestCLIAlignedFlagsAndSubcommands(t *testing.T) {
 
 	// agent (singular) & changelog
 	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "agent"), "general"), "agent singular")
-	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "changelog"), "1.5.32-slim.9"), "changelog")
+	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "changelog"), "1.6.0-slim.1"), "changelog")
 
 	// mcp add -e -H -t and enable/disable
 	runCLI(t, root, srv.URL, "", "mcp", "add", "-t", "http", "-H", "X-Auth: secret-val", "api", "https://example.invalid/mcp")

@@ -211,7 +211,7 @@ func (r *Runtime) command(ctx context.Context, a Args, workflow bool) (Result, e
 	t, run, finish := r.newTask(ctx, a.IsDaemon)
 	if !a.Sync || a.IsDaemon {
 		t.mu.Lock()
-		t.startLog(r.Roots)
+		t.startLog(r)
 		t.mu.Unlock()
 	}
 	if a.MaxTimeoutMs > 0 && !a.IsDaemon {
@@ -465,4 +465,21 @@ func (r *Runtime) schedule(ctx context.Context, a Args) (Result, error) {
 		}
 	}()
 	return text("TaskId=" + t.ID), nil
+}
+
+// Cancel daemons too, even when started outside a foreground execution lease.
+func (r *Runtime) CancelTasks() {
+	if r.Tasks == nil {
+		return
+	}
+	r.Tasks.mu.Lock()
+	batch := make([]*Task, 0, len(r.Tasks.items))
+	for _, t := range r.Tasks.items {
+		t.cancel()
+		batch = append(batch, t)
+	}
+	r.Tasks.mu.Unlock()
+	for _, t := range batch {
+		<-t.done
+	}
 }

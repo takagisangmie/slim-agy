@@ -33,6 +33,18 @@ type Result struct {
 
 func text(s string) Result { return Result{Text: s} }
 func encode(x any) string  { b, _ := json.Marshal(x); return string(b) }
+
+// Preserve the short continuation path without creating workspace files.
+// Only a single generated filename in this session may be resolved.
+func (r *Runtime) outputPath(name string) (string, error) {
+	file, ok := strings.CutPrefix(filepath.ToSlash(name), ".agy-output/")
+	id, txt := strings.CutSuffix(file, ".txt")
+	if !ok || !txt || !cascade.ValidID(id) {
+		return "", errors.New("invalid output reference")
+	}
+	return r.private(filepath.Join("outputs", r.ID, file))
+}
+
 func (r *Runtime) limit(s string) (Result, error) {
 	return r.limitBytes(s, ReadLimit)
 }
@@ -40,8 +52,8 @@ func (r *Runtime) limitBytes(s string, limit int) (Result, error) {
 	if len(s) <= limit {
 		return text(s), nil
 	}
-	name := filepath.Join(".agy-output", cascade.ID()+".txt")
-	p, e := security.Resolve(r.Roots, name, true)
+	name := ".agy-output/" + cascade.ID() + ".txt"
+	p, e := r.outputPath(name)
 	if e != nil {
 		return Result{}, e
 	}
@@ -82,6 +94,9 @@ func boundary(s string, n int) int {
 	return n
 }
 func ReadFile(path string, start, end, offset int) (string, error) {
+	return readPage(path, filepath.ToSlash(path), start, end, offset)
+}
+func readPage(path, display string, start, end, offset int) (string, error) {
 	if start == 0 {
 		start = 1
 	}
@@ -128,7 +143,7 @@ func ReadFile(path string, start, end, offset int) (string, error) {
 	s := string(page)
 	if len(s) > ReadLimit {
 		n := boundary(s, ReadLimit)
-		s = s[:n] + fmt.Sprintf("\n[continue read_file Path=%s same range ByteOffset=%d]", filepath.ToSlash(path), offset+n)
+		s = s[:n] + fmt.Sprintf("\n[continue read_file Path=%s same range ByteOffset=%d]", display, offset+n)
 	}
 	return s, nil
 }
@@ -314,6 +329,17 @@ func loadImage(path, mime string) (Result, error) {
 	return Result{Text: fmt.Sprintf("[image %s, %d bytes, %s]", mime, len(data), filepath.Base(path)), Image: &provider.ImageSource{Type: "base64", MediaType: mime, Data: base64.StdEncoding.EncodeToString(data)}}, nil
 }
 func (r *Runtime) file(name string, a Args) (Result, error) {
+	if strings.HasPrefix(filepath.ToSlash(a.Path), ".agy-output/") {
+		if name != "read_file" {
+			return Result{}, errors.New("task output is read-only")
+		}
+		path, err := r.outputPath(a.Path)
+		if err != nil {
+			return Result{}, err
+		}
+		v, err := readPage(path, filepath.ToSlash(a.Path), a.StartLine, a.EndLine, a.ByteOffset)
+		return text(v), err
+	}
 	write := name == "write_file" || name == "edit_file"
 	path, e := security.Resolve(r.Roots, a.Path, write)
 	if e != nil && name == "read_file" {

@@ -49,7 +49,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 
 	switch sub {
 	case "list", "ls":
-		list := plugins.Discover(e.State, e.Roots)
+		list := plugins.Discover(e.profile(), e.Roots)
 		if jsonOut {
 			return json.NewEncoder(out).Encode(list)
 		}
@@ -70,7 +70,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) == 0 {
 			return errors.New("usage: plugin install <path|zip|git-url> [--name NAME]")
 		}
-		p, err := plugins.Install(e.State, rest[0], customName)
+		p, err := plugins.Install(e.profile(), rest[0], customName)
 		if err != nil {
 			return err
 		}
@@ -84,7 +84,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) == 0 {
 			return errors.New("usage: plugin uninstall <name>")
 		}
-		if err := plugins.Uninstall(e.State, rest[0]); err != nil {
+		if err := plugins.Uninstall(e.profile(), rest[0]); err != nil {
 			return err
 		}
 		e.invalidateEnvironmentCache()
@@ -94,7 +94,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) == 0 {
 			return errors.New("usage: plugin enable <name>")
 		}
-		if err := plugins.SetEnabled(e.State, rest[0], true); err != nil {
+		if err := plugins.SetEnabled(e.profile(), rest[0], true); err != nil {
 			return err
 		}
 		e.invalidateEnvironmentCache()
@@ -104,7 +104,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) == 0 {
 			return errors.New("usage: plugin disable <name>")
 		}
-		if err := plugins.SetEnabled(e.State, rest[0], false); err != nil {
+		if err := plugins.SetEnabled(e.profile(), rest[0], false); err != nil {
 			return err
 		}
 		e.invalidateEnvironmentCache()
@@ -118,7 +118,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) > 1 {
 			srcDir = rest[1]
 		}
-		imported, err := plugins.ImportFrom(e.State, rest[0], srcDir)
+		imported, err := plugins.ImportFrom(e.profile(), rest[0], srcDir)
 		if err != nil {
 			return err
 		}
@@ -167,4 +167,10 @@ func (e *Engine) invalidateEnvironmentCache() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.headers = nil
+	if e.Manager != nil {
+		for _, r := range e.sessions {
+			r.CloseMCP()
+		}
+		e.refreshPluginServers()
+	}
 }

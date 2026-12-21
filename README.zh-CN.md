@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.5.32-slim.9`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.31` 和 `1.5.32` 的部分代理功能。
+**`slim-agy`（`1.6.0-slim.1`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.32` 至 `1.6.0` 的本地命令行改进。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.5.32-slim.6`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.0-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
 
 ---
 
@@ -14,13 +14,13 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.5.32-slim.9`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.6.0-slim.1`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.31 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.19 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 9.92 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.71 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 8.94 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.40 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 9.06 MiB |
 
 ### macOS 与 Linux
 
@@ -74,7 +74,7 @@ slim-agy
 
 使用 `--provider anthropic` 连接 Anthropic Messages 接口，使用 `--provider openai` 连接兼容 Chat Completions 的服务，或使用 `--provider responses` 连接 OpenAI Responses API（`/v1/responses`）。命令行参数（`-m`/`--model`、`-i`/`--prompt-interactive`、`--fork`、`--agent`、`--disable-slash-commands`）优先，其后依次为环境变量（`AGY_PROVIDER`、`ANTHROPIC_*`、`OPENAI_*`、`DEEPSEEK_API_KEY`）、工作区配置和用户配置。
 
-`auth login` 在终端关闭回显并原子写入 `.agy-clone/auth.json`。加上 `--global` 可写入用户目录。Windows 限制为当前用户访问，Unix 目录权限为 `0700`，文件权限为 `0600`。
+`auth login` 在终端关闭回显并原子写入项目私有目录下的 `auth.json`。加上 `--global` 可写入跨项目使用的 `~/.agy-clone/auth.json`。Windows 限制为当前用户访问，Unix 目录权限为 `0700`，文件权限为 `0600`。
 
 交互模式支持 `/login`、`/logout`、`/config`、`/skills`、`/swarm`、`/agents`、`/usage` 和 `/changelog`。代理可以从 `.agents/skills`、`.agent/skills`、`.agy/skills` 与 `~/.agents/skills` 发现技能，使用 `update_steps` 更新进度，使用 `ask_question` 请求选择，也可以通过 `swarm` 分派任务、分叉会话和切换模型。
 
@@ -89,7 +89,7 @@ slim-agy mcp list
 slim-agy mcp remove docs
 ```
 
-本地可执行程序前的 `--` 可以省略，也支持在 `<name>` 前传入 `-e KEY=VAL`、`-H "Header: Value"` 与 `-t stdio|http`，并可通过 `mcp enable NAME` / `mcp disable NAME` 启停服务。命令行添加的服务保存在 `.agy-clone/mcp.json`。项目根目录的 `.mcp.json` 和 `--settings` 都支持设置环境变量。同名配置按 `--settings`、命令行保存的配置、项目配置的顺序取用。
+本地可执行程序前的 `--` 可以省略，也支持在 `<name>` 前传入 `-e KEY=VAL`、`-H "Header: Value"` 与 `-t stdio|http`，并可通过 `mcp enable NAME` / `mcp disable NAME` 启停服务。命令行添加的服务保存在项目私有目录下的 `mcp.json`。项目根目录的 `.mcp.json` 和 `--settings` 都支持设置环境变量。同名配置按 `--settings`、命令行保存的配置、项目配置的顺序取用。
 
 ```json
 {
@@ -114,9 +114,20 @@ slim-agy mcp remove docs
 
 在交互模式下，模型生成或命令运行期间按 Ctrl+C 可返回提示符。彩色终端会突出显示工具标题、步骤状态和 `/diff` 的统一差异。设置 `NO_COLOR` 可关闭着色，重定向与 JSON 输出会自动关闭着色。当文件已被外部修改或无法安全显示详细差异时，仍保留行数摘要。
 
+## 1.6.0 的本地项目与配置
+
+用 `slim-agy --project review` 启动具名项目，在同一工作区执行 `slim-agy --project review --continue` 恢复会话。`--new-project` 会生成编号并输出到标准错误流。各项目的会话、工件和设置分别存入 `~/.agy-clone/projects/<工作区哈希>/scopes/<项目名哈希>/`。凭据、已安装的插件和已保存的 MCP 服务在工作区内共享。不传这两个参数时沿用原有工作区历史。
+
+- `--log-file 路径` 和 `-cli_log_file 路径` 追加写入脱敏诊断日志。即使开启 `--dangerously-skip-permissions`，`--sandbox` 仍要求人工审批未隔离的命令。该开关本身不提供操作系统级隔离。
+- `--add-dir` 和 `/add-dir` 始终保留启动目录为主目录。`/open 路径` 在本地读取获准访问的文件。上述命令及 `@` 引用仅展开 `~`、`~/` 和 `~\`，保留 `~backup` 等字面名称。
+- 启动时仅读取项目的 `settings.json`，保留原有格式。`--settings` 接受仅本次运行生效的文件或内联配置。`/hooks set {"UserPromptSubmit":[{"type":"command","command":"echo ready"}]}` 替换项目钩子，保存失败立即显示原因。保存时先解析文件链接，确认目标是普通文件后原子替换。可配置 `"statusLine":{"type":"command","command":"echo ready"}` 在交互提示符上方显示命令结果。
+- 有 `a` 选项时，可持久保存当前操作和目标的精确授权。对 `notes.md` 的写入请求输入 `a read_file(notes.md)` 仅保留读取授权并拒绝本次写入。精确授权禁止通配命令、`regex:` 命令及文件系统根目录。Windows 审批建议省略启动程序扩展名，授权仍绑定原始命令。
+- Esc 优先收起补全列表或退出 `!` 命令输入，生成时可取消当前轮次。`/new`、`/clear` 和 `/logout` 还会停止后台任务和 `/btw` 提问。`-i` 和 `--prompt-interactive` 在配置验证及会话恢复完成后发送首条提示。关闭 ACP 会话或断开连接时，等待中的审批和提问一并取消。
+- `plugin validate` 按字面路径检查目录。`plugin import` 保留自定义 HTTP 请求头，并原子写入 `mcp_config.json`，在 Unix 上使用 `0600` 权限。请妥善保护插件及其中的凭据。
+
 ## 恢复会话与审批操作
 
-`--continue`、`resume` 和 `fork` 会恢复会话保存的模式和模型。显式指定的 `--mode` 和 `--model` 优先。启动时，标准错误流会列出恢复和覆盖的设置。恢复后的计划模式保持只读，直到用户主动切换模式。重启后需重新授权。
+`--continue`、`resume` 和 `fork` 会恢复会话保存的模式和模型。显式指定的 `--mode` 和 `--model` 优先。启动时，标准错误流会列出恢复和覆盖的设置。恢复后的计划模式保持只读，直到用户主动切换模式。仅当前会话有效的授权会在重启后失效。
 
 - 用 ↑ 和 ↓ 浏览输入历史，用 Tab 补全 `/` 命令或 `@` 路径。带粘贴标记的多行文本会合并为一条消息。部分 Windows 控制台会去掉粘贴标记，此时程序以 220 毫秒的间隔区分普通文本输入，缓慢的粘贴可能被拆分，快速的独立输入可能被合并。设置 `AGY_NO_STATUS=1` 可隐藏提示符状态和输入提示。
 - 输入 `y` 单次批准，`s` 在当前会话内按所示范围授权，`e` 修改参数或命令，`n 原因` 拒绝并将理由反馈给模型。修改后的参数会重新接受策略检查。默认按完整参数和目录匹配授权。MCP 按同一服务的只读访问或该服务的单个具名工具分别授权。
@@ -139,6 +150,10 @@ slim-agy --all-tools
 ```
 
 ## 会话与交互操作
+
+项目私有目录为 `~/.agy-clone/projects/<编号>/`。程序解析工作目录的真实路径，在 Windows 上先转为小写，再取路径 SHA-256 的前 32 个十六进制字符作为编号。若用户主目录不可用或位于工作区内，程序依次尝试工作区外的用户缓存目录、按用户隔离的临时目录。临时文件可能被系统清理。会话、检查点、工件和任务输出都存放在项目私有目录中。工具结果中的 `.agy-output/<编号>.txt` 是供 `read_file` 分页读取的会话内引用。
+
+程序仍可只读加载工作区 `.agy-clone/` 下已有的 `auth.json`、`mcp.json`、`global/` 规则和插件。项目私有目录中的认证配置优先于旧配置，退出登录仅删除已保存的私有配置。仓库中的旧会话历史保留原位，不会自动导入。显式指定的 `--log-file` 等输出路径依然生效。
 
 ```sh
 slim-agy sessions list
@@ -166,7 +181,7 @@ slim-agy resume SESSION_ID
 | `/export [path]` | 保存脱敏后的用户和助手正文，不覆盖已有文件。计划模式下禁用。 |
 | `/compact [focus]`、`/rewind [N]`、`/clear` | 指定可选的摘要重点并显示压缩前后消息数、撤销最近若干轮（默认一轮）或开始新会话。 |
 
-`artifacts` 工具组提供 `write_artifact` 和 `read_artifact`。工件保存在 `.agy-clone/brain/<会话编号>/`。可将计划写入 `implementation_plan.md`，将验证记录写入 `walkthrough.md`，在 `scratch/` 中保存草稿。`update_steps` 维护 `task.md`。会话记录和 `.agy-clone/checkpoints/` 下的文件原始快照属于本地私有数据，请妥善保护。
+`artifacts` 工具组提供 `write_artifact` 和 `read_artifact`。工件保存在项目私有目录下的 `brain/<会话编号>/`。可将计划写入 `implementation_plan.md`，将验证记录写入 `walkthrough.md`，在 `scratch/` 中保存草稿。`update_steps` 维护 `task.md`。会话记录和 `checkpoints/` 下的文件原始快照属于本地私有数据，请妥善保护。
 
 `edit_file` 既可接收单个目标和替换文本，也可传入 `{"path":"a.txt","edits":[{"target":"旧值","replacement":"新值"}]}`。所有目标均按修改前的原文定位。目标缺失、匹配不唯一或区间重叠时，会列出失败块编号并取消整次写入。成功后显示增删行数摘要。回滚会先核对文件摘要，再恢复当前会话中由文件工具记录的写入、编辑和工件。检测到外部修改或跨越分叉点时停止。命令、独立子代理会话及外部操作的副作用不在回滚范围内。
 
@@ -240,5 +255,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.5.32-slim.9` 对应上游 `1.5.32`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.0-slim.1` 对应上游 `1.6.0`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

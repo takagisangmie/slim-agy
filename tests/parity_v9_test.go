@@ -178,7 +178,8 @@ func TestV9SwarmBoardSeqMentionsAndWait(t *testing.T) {
 }
 
 func TestV9PluginsLifecycleAndAssetLoading(t *testing.T) {
-	home := t.TempDir()
+	ws := t.TempDir()
+	home := testHome(ws)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
@@ -218,7 +219,6 @@ func TestV9PluginsLifecycleAndAssetLoading(t *testing.T) {
 	must(t, zw.Close())
 	must(t, zf.Close())
 
-	ws := t.TempDir()
 	// Install via CLI without API key!
 	outInstall := runCLINoAuth(t, ws, "plugin", "install", plugDir)
 	check(t, strings.Contains(outInstall, "Installed plugin myplug"), outInstall)
@@ -269,7 +269,7 @@ func TestV9LocalCommandsPrintSlashAndBTW(t *testing.T) {
 
 	// Test print-mode read-only slash commands without needing API call!
 	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/help"), "/teamwork"), "print /help")
-	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/changelog"), "1.5.32-slim.9"), "print /changelog")
+	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/changelog"), "1.6.0-slim.1"), "print /changelog")
 	check(t, strings.Contains(runCLINoAuth(t, root, "--output-format", "json", "-p", "/agents"), `"type":"result"`), "print json /agents")
 
 	var calls atomic.Int32

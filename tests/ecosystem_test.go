@@ -68,7 +68,7 @@ func TestImageReferencesAndToolPayloads(t *testing.T) {
 			log := filepath.Join(root, "debug.log")
 			out := runCLI(t, root, srv.URL, "compare @\"image one.PNG\"\n/exit\n", "--provider", format, "--api-key", "local-only", "--base-url", srv.URL, "--log-file", log)
 			check(t, calls.Load() == 2 && strings.Contains(out, "vision-ok"), calls.Load(), out[:min(len(out), 200)])
-			files, _ := filepath.Glob(filepath.Join(root, ".agy-clone", "conversations", "*", "wal.jsonl"))
+			files, _ := filepath.Glob(filepath.Join(stateAt(t, root, testHome(root)), "conversations", "*", "wal.jsonl"))
 			check(t, len(files) == 1, files)
 			for _, f := range append(files, log) {
 				b, err := os.ReadFile(f)
@@ -128,7 +128,7 @@ func TestEffortWire(t *testing.T) {
 }
 func TestACPUsageToolsAndImmediateCancel(t *testing.T) {
 	root := t.TempDir()
-	m := cascade.New(filepath.Join(root, ".agy-clone", "conversations"))
+	m := cascade.New(filepath.Join(stateAt(t, root, testHome(root)), "conversations"))
 	must(t, m.Store.Append("known", "user", "before"))
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

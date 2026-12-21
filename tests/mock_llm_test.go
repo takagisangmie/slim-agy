@@ -2,6 +2,7 @@ package tests
 
 import (
 	"agy/internal/provider"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,14 +10,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-var binary string
+var binary, testHomes string
 
 func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "agy-homes-")
+	if err != nil {
+		panic(err)
+	}
+	testHomes = dir
+	code := runTests(m)
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+func runTests(m *testing.M) int {
 	if override := os.Getenv("AGY_CLONE_BIN"); override != "" {
 		// go test starts in tests/. Also accept paths relative to the module.
 		if !filepath.IsAbs(override) {
@@ -32,7 +44,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 		binary = path
-		os.Exit(m.Run())
+		return m.Run()
 	}
 	d, e := os.MkdirTemp("", "agy-test-")
 	if e != nil {
@@ -45,7 +57,19 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	_ = os.RemoveAll(d)
-	os.Exit(code)
+	return code
+}
+func testHome(root string) string {
+	return filepath.Join(testHomes, fmt.Sprintf("%x", sha256.Sum256([]byte(root)))[:12])
+}
+func stateAt(t *testing.T, root, home string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(root)
+	must(t, err)
+	if runtime.GOOS == "windows" {
+		real = strings.ToLower(real)
+	}
+	return filepath.Join(home, ".agy-clone", "projects", fmt.Sprintf("%x", sha256.Sum256([]byte(real)))[:32])
 }
 func mock(t *testing.T, fn func(int, provider.Request) provider.Block) *httptest.Server {
 	t.Helper()
@@ -99,7 +123,7 @@ func cli(root, base string, args ...string) *exec.Cmd {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	cmd.Env = append(cmd.Env, "AGY_MAX_TOKENS=", "AGY_ADMIN_SETTINGS=", "APPDATA="+filepath.Join(root, ".test-home"), "XDG_CONFIG_HOME="+filepath.Join(root, ".test-home"), "AGY_PROVIDER=anthropic", "AGY_SKILLS_DIR="+filepath.Join(root, ".test-global-skills"), "USERPROFILE="+filepath.Join(root, ".test-home"), "HOME="+filepath.Join(root, ".test-home"), "ANTHROPIC_API_KEY=local-only", "ANTHROPIC_BASE_URL="+base+"/provider", "ANTHROPIC_MODEL=mock")
+	cmd.Env = append(cmd.Env, "AGY_MAX_TOKENS=", "AGY_ADMIN_SETTINGS=", "APPDATA="+testHome(root), "XDG_CONFIG_HOME="+testHome(root), "AGY_PROVIDER=anthropic", "AGY_SKILLS_DIR="+filepath.Join(root, ".test-global-skills"), "USERPROFILE="+testHome(root), "HOME="+testHome(root), "ANTHROPIC_API_KEY=local-only", "ANTHROPIC_BASE_URL="+base+"/provider", "ANTHROPIC_MODEL=mock")
 	return cmd
 }
 func runCLI(t *testing.T, dir, base, stdin string, args ...string) string {

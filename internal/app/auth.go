@@ -97,7 +97,7 @@ func readAuth(state string, global bool) (credentials, error) {
 	}
 	return c, nil
 }
-func resolveAuth(o Options, state string) (credentials, error) {
+func resolveAuth(o Options, state, repoConfig string) (credentials, error) {
 	security.RegisterSecret(o.APIKey)
 	var saved []credentials
 	for _, global := range []bool{false, true} {
@@ -105,11 +105,17 @@ func resolveAuth(o Options, state string) (credentials, error) {
 			continue
 		}
 		if global {
-			if _, err := os.UserHomeDir(); err != nil && !o.Global {
+			home, err := os.UserHomeDir()
+			st, statErr := os.Stat(home)
+			if !o.Global && (err != nil || statErr != nil || !st.IsDir()) {
 				continue
 			}
 		}
 		c, err := readAuth(state, global)
+		if err == nil && !global && c.Provider == "" {
+			// Legacy repository profiles are inputs only.
+			c, err = readAuth(repoConfig, false)
+		}
 		if err != nil {
 			return credentials{}, err
 		}

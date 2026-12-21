@@ -2,11 +2,13 @@ package app
 
 import (
 	"agy/internal/mcp"
+	"agy/internal/plugins"
 	"agy/internal/security"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -82,6 +84,10 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 	if err != nil {
 		return nil, err
 	}
+	legacy, err := readServers(filepath.Join(root, ".agy-clone", "mcp.json"))
+	if err != nil {
+		return nil, err
+	}
 	saved, err := readServers(file)
 	if err != nil {
 		return nil, err
@@ -89,7 +95,7 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 	if cfg.Remote == nil {
 		cfg.Remote = map[string]string{}
 	}
-	for _, list := range []servers{saved, cfg.MCPServers} {
+	for _, list := range []servers{legacy, saved, cfg.MCPServers} {
 		for name, c := range list {
 			project[name] = c
 		}
@@ -102,12 +108,7 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 		if err := validateServer(name, c); err != nil {
 			return nil, err
 		}
-		for k, v := range c.Headers {
-			key := strings.ToUpper(k)
-			if strings.Contains(key, "AUTH") || strings.Contains(key, "KEY") || strings.Contains(key, "TOKEN") || strings.Contains(key, "SECRET") || strings.Contains(key, "PASS") {
-				security.RegisterSecret(v)
-			}
-		}
+		registerHeaders(c)
 		if c.Command != "" {
 			cfg.Remote[name] = "stdio:" + name
 			for k, v := range c.Env {
@@ -126,6 +127,45 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 	return saved, nil
 }
 
+func registerHeaders(c mcp.Config) {
+	for k, v := range c.Headers {
+		key := strings.ToUpper(k)
+		if strings.Contains(key, "AUTH") || strings.Contains(key, "KEY") || strings.Contains(key, "TOKEN") || strings.Contains(key, "SECRET") || strings.Contains(key, "PASS") {
+			security.RegisterSecret(v)
+		}
+	}
+}
+
+// Merge the entire server definition before policy checks and client setup.
+// An explicit server (including a disabled one) always shadows plugin defaults.
+func (e *Engine) refreshPluginServers() {
+	cfg := &e.Config
+	cfg.Remote = maps.Clone(cfg.Remote)
+	cfg.MCPServers = maps.Clone(cfg.MCPServers)
+	for _, name := range e.pluginServers {
+		delete(cfg.Remote, name)
+		delete(cfg.MCPServers, name)
+	}
+	e.pluginServers = nil
+	for name, c := range plugins.LoadActiveAssets(e.profile(), e.Roots).MCPServers {
+		if _, ok := cfg.MCPServers[name]; ok || c.Disabled || cfg.Remote[name] != "" || !e.Admin.server(name) || validateServer(name, c) != nil {
+			continue
+		}
+		if cfg.MCPServers == nil {
+			cfg.MCPServers = servers{}
+		}
+		if cfg.Remote == nil {
+			cfg.Remote = map[string]string{}
+		}
+		registerHeaders(c)
+		cfg.MCPServers[name] = c
+		cfg.Remote[name] = c.URL
+		if c.Command != "" {
+			cfg.Remote[name] = "stdio:" + name
+		}
+		e.pluginServers = append(e.pluginServers, name)
+	}
+}
 func (e *Engine) manageServers(args []string, saved servers, path string, out io.Writer) error {
 	if !e.Admin.mcpEnabled() {
 		return adminDenied("MCP")

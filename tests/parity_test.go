@@ -105,7 +105,7 @@ func TestParitySearchAndPages(t *testing.T) {
 
 func TestParityRulesAndStableEnvironment(t *testing.T) {
 	root := t.TempDir()
-	fixture(t, root, ".test-home/.agy/rules/global.md", "rule-global")
+	fixture(t, testHome(root), ".agy/rules/global.md", "rule-global")
 	rule := fixture(t, root, ".agy/rules/a.md", "rule-before")
 	fixture(t, root, ".antigravity/rules/b.md", "rule-second")
 	fixture(t, root, "AGENTS.md", "rule-agents")
