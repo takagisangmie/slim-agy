@@ -18,6 +18,19 @@ import (
 	"time"
 )
 
+func TestDialogCancelAndEditing(t *testing.T) {
+	for _, key := range []string{"\x03", "\x1b"} {
+		dialog := editor{dialog: true, reader: bufio.NewReader(strings.NewReader("discard" + key))}
+		if _, err := dialog.read(io.Discard, "> "); err != context.Canceled {
+			t.Fatal(err)
+		}
+	}
+	dialog := editor{dialog: true, reader: bufio.NewReader(strings.NewReader("n 原错\x7f因\r"))}
+	if answer, err := dialog.read(io.Discard, "> "); err != nil || answer != "n 原因" || len(dialog.history) != 0 {
+		t.Fatal(answer, err, dialog.history)
+	}
+}
+
 func TestEditorPasteHistoryCompletion(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "space name.txt"), nil, 0600); err != nil {

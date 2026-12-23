@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.6.0-slim.1`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.32` 至 `1.6.0` 的本地命令行改进。
+**`slim-agy`（`1.6.0-slim.2`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.32` 至 `1.6.0` 的本地命令行改进。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.0-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.0-slim.2`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
 
 ---
 
@@ -14,9 +14,9 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.6.0-slim.1`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.6.0-slim.2`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.40 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.41 MiB |
 | macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
 | macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
 | Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
@@ -49,7 +49,7 @@ slim-agy --version
 
 macOS 产物未经公证。
 
-### Windows PowerShell
+### Windows 终端、PowerShell 与 cmd.exe
 
 ```powershell
 $file = 'slim-agy-windows-amd64.exe'
@@ -60,6 +60,10 @@ Copy-Item -LiteralPath $file -Destination .\slim-agy.exe
 ```
 
 ---
+
+运行 `.\slim-agy.exe` 进入交互界面。中文 Windows 可以保留 CP936，程序会将当前控制台切换到 UTF-8，退出时分别还原输入和输出代码页。工具启动的 PowerShell 子进程也使用 UTF-8 传输输出。未配置密钥时，输入 `/login` 并按提示输入密钥，密钥不会回显。登录前仍能使用 `/help` 等本地命令。
+
+用退格键修改中文，用 Tab 补全命令或 `@` 文件路径，用 ↑ 和 ↓ 浏览历史。审批时输入 `y` 允许、`n 原因` 拒绝或 `e` 编辑，修改后的命令会再次接受审批。按 Ctrl+C 取消待处理的审批、正在执行的命令或流式回复。按 Esc 可收起补全列表、退出命令输入或中断生成。用 `/exit` 返回原终端。
 
 ## 快速开始
 
@@ -220,7 +224,7 @@ slim-agy resume SESSION_ID
 
 | 能力 | macOS 与 Linux | Windows x64 发行版 |
 |---|---|---|
-| 命令解释器 | `bash -c`，回退 `sh -c` | `pwsh` → 系统 Windows PowerShell 5.1（UTF-8）→ `cmd.exe` |
+| 命令解释器 | `bash -c`，回退 `sh -c` | `pwsh` → 系统 Windows PowerShell 5.1 → `cmd.exe`（均使用 UTF-8） |
 | 进程树清理 | 每条命令独立进程组（`-pid` SIGKILL 回收） | Windows 作业对象（关闭即终止 `0x2000`） |
 | 文件搜索 | 优先系统 `rg`，缺失时回退纯 Go 搜索 | SHA-256 校验内嵌 `rg.exe` → 系统 `rg` → 纯 Go 搜索 |
 | Python 工作流 | 系统 `python3`，回退 `python` | SHA-256 校验内嵌 Python 3.13.3 → 系统 `python.exe`/`py.exe` |
@@ -255,5 +259,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.0-slim.1` 对应上游 `1.6.0`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.0-slim.2` 对应上游 `1.6.0`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

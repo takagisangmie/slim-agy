@@ -96,7 +96,19 @@ func copyToClipboard(text string) bool {
 func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.Writer) (bool, error) {
 	switch strings.ToLower(cmd) {
 	case "/help":
-		fmt.Fprintln(out, strings.Join(commands, "  "))
+		// Keep commands intact on an 80-column console.
+		row := ""
+		for _, name := range commands {
+			if len(row)+len(name)+2 > 76 {
+				fmt.Fprintln(out, row)
+				row = ""
+			}
+			if row != "" {
+				row += "  "
+			}
+			row += name
+		}
+		fmt.Fprintln(out, row)
 		fmt.Fprintln(out, "Use @path for files, !command for local execution, //text to send /text. /plan toggles read-only mode. Ctrl+C cancels the current turn.")
 	case "/status":
 		return true, e.status(*id, out)

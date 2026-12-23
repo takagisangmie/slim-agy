@@ -272,6 +272,9 @@ func (e *Engine) runtime(id string) *tools.Runtime {
 	return r
 }
 func (e *Engine) Run(ctx context.Context, id, prompt string, emit func(string, string)) (string, error) {
+	if e.Auth.needsKey() {
+		return "", errors.New(keySetupHint)
+	}
 	return e.turn(ctx, e.runtime(id), "", prompt, emit)
 }
 func (e *Engine) history(id string) ([]provider.Message, error) {
@@ -334,6 +337,9 @@ func outputConfig(effort string) map[string]string {
 	return map[string]string{"effort": effort}
 }
 func (e *Engine) compact(ctx context.Context, id string, focus ...string) error {
+	if e.Auth.needsKey() {
+		return errors.New(keySetupHint)
+	}
 	steps, err := e.Manager.Store.Load(id)
 	if err != nil {
 		return err
@@ -476,6 +482,9 @@ func (e *Engine) lastAssistantResponse(id string, nth int) (string, error) {
 }
 
 func (e *Engine) btw(ctx context.Context, id, question string, out io.Writer) error {
+	if e.Auth.needsKey() {
+		return errors.New(keySetupHint)
+	}
 	question = strings.TrimSpace(question)
 	if question == "" {
 		return errors.New("Usage: /btw <question>")

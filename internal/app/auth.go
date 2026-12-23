@@ -190,6 +190,28 @@ func resolveAuth(o Options, state, repoConfig string) (credentials, error) {
 	}
 	return c, nil
 }
+
+const keySetupHint = "No API key configured. Use /login or run slim-agy auth login. You can also set ANTHROPIC_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY."
+
+// Custom gateways such as local model servers may intentionally be keyless.
+func (c credentials) needsKey() bool {
+	if strings.TrimSpace(c.Key) != "" {
+		return false
+	}
+	if c.Source == "logged_out" {
+		return true
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.anthropic.com", "api.openai.com", "api.deepseek.com", "openrouter.ai":
+		return true
+	}
+	return false
+}
+
 func (c credentials) client() provider.Client {
 	return provider.Client{Format: c.Provider, BaseURL: c.BaseURL, Key: c.Key, API: provider.ModelAPIRetryConfig{Retries: 2, Backoff: 200 * time.Millisecond}, Output: provider.ModelOutputRetryConfig{Retries: 2}}
 }

@@ -215,6 +215,7 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 type emittedError struct{ error }
 
 func Main(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
+	defer consoleUTF8(in, out, stderr)()
 	if e := run(ctx, args, in, out, stderr); e != nil {
 		if _, ok := e.(emittedError); !ok {
 			fmt.Fprintln(stderr, security.Redact(e.Error()))
@@ -527,8 +528,8 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	}
 	defer m.CancelTree(id)
 	if o.PromptInteractive {
-		if strings.TrimSpace(strings.Join(rest, " ")) != "" && e.Auth.Key == "" {
-			return errors.New("sign in before sending an interactive prompt")
+		if strings.TrimSpace(strings.Join(rest, " ")) != "" && e.Auth.needsKey() {
+			return errors.New(keySetupHint)
 		}
 		return e.repl(ctx, id, in, out, strings.Join(rest, " "))
 	}
@@ -724,8 +725,13 @@ func (e *Engine) usage(ids []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if e.interactiveText() {
+		_, err = fmt.Fprintf(out, "Tokens  input %d  cache read %d  output %d  total %d\n", sum.Input, sum.CacheRead, sum.Output, sum.Input+sum.CacheRead+sum.Output)
+		return err
+	}
 	return json.NewEncoder(out).Encode(sum)
 }
+func (e *Engine) interactiveText() bool { return e.input != nil && e.input.tty && e.Output == "text" }
 func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Writer, initial string) error {
 	defer func() { e.leaveSession(id); e.input = nil }()
 	interrupt := make(chan os.Signal, 1)
@@ -752,6 +758,9 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			sc.Split(splitInput)
 		}
 	}
+	if tty && e.Output == "text" && e.Auth.needsKey() {
+		fmt.Fprintln(out, keySetupHint)
+	}
 	if tty && colored(out) {
 		fmt.Fprint(out, "\x1b[?2004h")
 		defer fmt.Fprint(out, "\x1b[?2004l")
@@ -760,11 +769,33 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		if e.input != nil {
 			defer e.input.pause()()
 		}
-		fmt.Fprint(out, msg)
-		if !sc.Scan() {
-			return "", io.EOF
+		// Cooked ReadConsole turns Ctrl+C into a permanent Scanner EOF.
+		// Use a private editor while the turn watcher is paused. Never reuse
+		// typed-ahead text, command history or completion for an approval.
+		var line string
+		var restore func()
+		if tty && e.Output == "text" {
+			restore, _ = inputMode(input)
 		}
-		line := strings.TrimSpace(sc.Text())
+		fmt.Fprint(out, msg)
+		if restore != nil {
+			defer restore()
+			dialog := editor{reader: bufio.NewReader(input), dialog: true}
+			label := msg[strings.LastIndex(msg, "\n")+1:]
+			answer, err := dialog.read(out, label)
+			if err != nil {
+				if e.input != nil && e.input.cancel != nil {
+					e.input.cancel()
+				}
+				return "", err
+			}
+			line = strings.TrimSpace(answer)
+		} else {
+			if !sc.Scan() {
+				return "", io.EOF
+			}
+			line = strings.TrimSpace(sc.Text())
+		}
 		if e.input != nil && e.input.queueSwitch(line) {
 			return "", context.Canceled
 		}
@@ -826,7 +857,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		}
 		if strings.Contains(line, "\n") {
 			if runErr := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); runErr != nil {
-				fmt.Fprintln(out, security.Redact(runErr.Error()))
+				printTurnError(out, runErr)
 			}
 			continue
 		}
@@ -837,11 +868,11 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				result, runErr = e.terminalTool(turn, id, "run_command", tools.Args{CommandLine: strings.TrimSpace(line[1:]), Sync: true})
 				return runErr
 			})
-			if result.Text != "" {
+			if result.Text != "" && !errors.Is(err, context.Canceled) {
 				fmt.Fprintln(out, security.Redact(result.Text))
 			}
 			if err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 			}
 			continue
 		}
@@ -851,7 +882,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				_, err := e.local(turn, &id, cmd, strings.TrimSpace(arg), out)
 				return err
 			}); err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 			}
 			continue
 		}
@@ -877,7 +908,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 					fmt.Fprintln(out, "Working… Ctrl+C to interrupt")
 				}
 				if err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); err != nil {
-					fmt.Fprintln(out, security.Redact(err.Error()))
+					printTurnError(out, err)
 				}
 				continue
 			}
@@ -886,7 +917,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				continue
 			}
 			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.swarmCommand(turn, id, arg, out) }); err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 			}
 		case "/skills":
 			if !e.Admin.feature("skills") {
@@ -910,7 +941,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			e.leaveSession(id)
 			ed.history = nil
 			if err = logout(e.profile(), arg == "--global"); err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 				continue
 			}
 			e.Auth.Key = ""
@@ -935,7 +966,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				err = auth.save(e.profile(), opts.Global)
 			}
 			if err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 				continue
 			}
 			e.leaveSession(id)
@@ -991,11 +1022,11 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			fmt.Fprintln(out, e.Effort)
 		case "/compact":
 			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.compactReport(turn, id, arg, out) }); err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 			}
 		case "/btw":
 			if err = e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.btw(turn, id, arg, out) }); err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 			}
 		case "":
 		default:
@@ -1009,14 +1040,22 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				fmt.Fprintln(out, "Working… Ctrl+C to interrupt")
 			}
 			if err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); err != nil {
-				fmt.Fprintln(out, security.Redact(err.Error()))
+				printTurnError(out, err)
 			}
 		}
 	}
 }
 
+func printTurnError(out io.Writer, err error) {
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintln(out, "Interrupted.")
+		return
+	}
+	fmt.Fprintln(out, security.Redact(err.Error()))
+}
+
 func versionLine() string {
-	return version.Version + " adds local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
+	return version.Version + " fixes Windows console UTF-8, interactive input and API key setup. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
 }
 
 func (e *Engine) printAgents(id string, out io.Writer) error {

@@ -89,7 +89,11 @@ func (k *turnInput) interrupted() bool {
 		n, _ := k.file.Read(buf[:])
 		if n > 0 {
 			k.pending = append(k.pending, buf[:n]...)
-			if k.tty && bytes.Equal(k.pending, []byte{27}) {
+			if k.tty && bytes.IndexByte(k.pending, 3) >= 0 {
+				k.pending = nil
+				return true
+			}
+			if k.tty && len(k.pending) > 0 && k.pending[len(k.pending)-1] == 27 && k.pending[0] != '!' {
 				k.escape = time.Now()
 				return false
 			}
@@ -99,7 +103,7 @@ func (k *turnInput) interrupted() bool {
 			}
 		}
 	}
-	if k.tty && (bytes.Equal(k.pending, []byte{3}) || bytes.Equal(k.pending, []byte{27}) && time.Since(k.escape) > 40*time.Millisecond) {
+	if k.tty && len(k.pending) > 0 && k.pending[len(k.pending)-1] == 27 && !k.escape.IsZero() && time.Since(k.escape) > 40*time.Millisecond {
 		k.pending = nil
 		return true
 	}

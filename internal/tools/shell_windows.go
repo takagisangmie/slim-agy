@@ -30,12 +30,14 @@ func ShellPath() string {
 func Shell(line string) *exec.Cmd {
 	shell := ShellPath()
 	if strings.EqualFold(filepath.Base(shell), "cmd.exe") {
-		return exec.Command(shell, "/d", "/s", "/c", line)
+		return exec.Command(shell, "/d", "/s", "/c", "chcp 65001 >nul && "+line)
 	}
+	// Job.Start uses CREATE_NO_WINDOW. Its console can still be CP936 even
+	// when the parent is UTF-8. Both pwsh and Windows PowerShell use this
+	// encoding for redirected output and their own child process pipes.
+	line = "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n" + line
 	if strings.EqualFold(filepath.Base(shell), "powershell.exe") {
-		// Windows PowerShell 5.1 otherwise writes redirected output using the OEM code page.
-		line = "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n" + line +
-			"\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
+		line += "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
 	}
 	return exec.Command(shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line)
 }

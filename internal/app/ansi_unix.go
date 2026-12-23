@@ -3,11 +3,16 @@
 package app
 
 import (
+	"io"
 	"os"
 	"runtime"
 	"syscall"
 	"unsafe"
 )
+
+func consoleUTF8(...any) func() { return func() {} }
+
+func consoleLine(io.Writer) func() bool { return nil }
 
 func enableANSI(f *os.File) (bool, func()) {
 	var mode syscall.Termios

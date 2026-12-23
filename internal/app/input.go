@@ -4,6 +4,7 @@ import (
 	"agy/internal/security"
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,7 @@ func splitInput(data []byte, eof bool) (int, []byte, error) {
 }
 
 type editor struct {
+	dialog  bool
 	pending func(bool) bool
 	reader  *bufio.Reader
 	history []string
@@ -129,7 +131,13 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 	var matches []string
 	index, selected := len(e.history), 0
 	pasted := false
-	redraw := func() { fmt.Fprint(out, "\r\x1b[2K", prompt, strings.ReplaceAll(plain(string(buf)), "\n", " ↵ ")) }
+	clearLine := consoleLine(out)
+	redraw := func() {
+		if clearLine == nil || !clearLine() {
+			fmt.Fprint(out, "\r\x1b[2K")
+		}
+		fmt.Fprint(out, prompt, strings.ReplaceAll(plain(string(buf)), "\n", " ↵ "))
+	}
 	for {
 		ch, _, err := e.reader.ReadRune()
 		if err != nil {
@@ -166,10 +174,15 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 			if !pasted && !strings.Contains(s, "\n") {
 				s = strings.TrimSpace(s)
 			}
-			e.remember(s)
+			if !e.dialog {
+				e.remember(s)
+			}
 			return s, nil
 		case 3:
 			fmt.Fprintln(out, "^C")
+			if e.dialog {
+				return "", context.Canceled
+			}
 			return "", nil
 		case 4, 26:
 			if len(buf) == 0 {
@@ -182,12 +195,16 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 				redraw()
 			}
 		case '\t':
+			if e.dialog {
+				continue
+			}
 			if len(matches) == 0 {
 				original = string(buf)
 				matches = e.complete(original)
 				selected = 0
 				if len(matches) > 1 {
 					fmt.Fprintln(out, "\n"+strings.Join(matches[:min(8, len(matches))], "  "))
+					clearLine = consoleLine(out)
 				}
 			} else {
 				selected = (selected + 1) % len(matches)
@@ -198,6 +215,10 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 			}
 		case 27:
 			if e.reader.Buffered() == 0 || func() bool { b, _ := e.reader.Peek(1); return len(b) == 0 || b[0] != '[' && b[0] != 'O' }() {
+				if e.dialog {
+					fmt.Fprintln(out)
+					return "", context.Canceled
+				}
 				if len(matches) > 0 {
 					buf = []rune(original)
 				} else if len(buf) > 0 && buf[0] == '!' {

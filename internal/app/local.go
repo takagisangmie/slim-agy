@@ -2,6 +2,7 @@ package app
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/harness"
 	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/tools"
@@ -45,6 +46,14 @@ func closest(cmd string) string {
 	return best
 }
 func (e *Engine) status(id string, out io.Writer) error {
+	if e.interactiveText() {
+		history, err := e.history(id)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "session=%s\nmode=%s  model=%s\nContext  ~%d / %d tokens  %d messages\n", id, e.Mode, safeField(e.Model), harness.EstimateTokens(history), e.Config.Window, len(history))
+		return e.usage([]string{id}, out)
+	}
 	report, err := e.usageReport(context.Background(), id)
 	if err != nil {
 		return err
