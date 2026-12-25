@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.6.0-slim.2`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes from upstream `1.5.32` through `1.6.0`.
+**`slim-agy` (`1.6.0-slim.4`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes from upstream `1.5.32` through `1.6.0`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.0-slim.2`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.0-slim.4`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
 
 ---
 
@@ -14,9 +14,9 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.6.0-slim.2`) |
+| Platform | CPU | Release Asset | Size (`v1.6.0-slim.4`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.41 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.42 MiB |
 | macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
 | macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
 | Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
@@ -61,7 +61,7 @@ Copy-Item -LiteralPath $file -Destination .\slim-agy.exe
 
 ---
 
-Run `.\slim-agy.exe` to open the interactive prompt. On Chinese Windows the CLI switches the attached console to UTF-8 and restores both code pages on exit. You can leave your shell on CP936. PowerShell tool processes also use UTF-8 for redirected output. If you have no key, enter `/login` and follow the hidden key prompt. Local commands such as `/help` remain available before login.
+Run `.\slim-agy.exe` to open the interactive prompt. On Chinese Windows the CLI switches the attached console to UTF-8 and restores both code pages on exit. You can leave your shell on CP936. PowerShell tool processes also use UTF-8 for redirected output. On Windows, `/copy`, `/copy N` and `/copy btw` send UTF-16LE with a byte order mark directly to `clip.exe` to preserve Chinese text, punctuation and emoji on CP936. If you have no key, enter `/login` and follow the hidden key prompt. Local commands such as `/help` remain available before login.
 
 Use Backspace to correct Chinese text, Tab to complete a command or `@` file, and ↑ or ↓ for history. Enter `y`, `n reason` or `e` at a command approval. Edited commands go through review again. Ctrl+C cancels a pending approval, a running command or a streaming turn. Esc dismisses a completion or shell entry and can interrupt generation. Use `/exit` to return to the shell.
 
@@ -77,6 +77,8 @@ slim-agy
 ```
 
 Use `--provider anthropic` for Anthropic Messages, `--provider openai` for Chat Completions services (OpenAI, DeepSeek, OpenRouter, Ollama, vLLM), or `--provider responses` for the OpenAI Responses API (`/v1/responses`). Command-line flags (`-m`/`--model`, `-i`/`--prompt-interactive`, `--fork`, `--agent`, `--disable-slash-commands`) take precedence over environment variables (`AGY_PROVIDER`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPSEEK_API_KEY`), followed by workspace and user profiles.
+
+All three protocols send `x-session-id` to the configured provider. The conversation ID stays the same across turns, tool calls, retries, compaction and `resume`. Each subagent conversation, fork, `/clear` or `/new` gets a fresh ID. Calls without a usable ID share a fallback UUID for the lifetime of the process.
 
 `auth login` disables terminal echo and atomically writes `auth.json` in the private project directory. Pass `--global` to use `~/.agy-clone/auth.json` across projects. Windows restricts access to the current user. Unix uses `0700` directories and `0600` files.
 
@@ -259,5 +261,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.0-slim.2` tracks upstream `1.6.0`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.0-slim.4` tracks upstream `1.6.0`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

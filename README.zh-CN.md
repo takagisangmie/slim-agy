@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.6.0-slim.2`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.32` 至 `1.6.0` 的本地命令行改进。
+**`slim-agy`（`1.6.0-slim.4`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.32` 至 `1.6.0` 的本地命令行改进。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.0-slim.2`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.0-slim.4`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
 
 ---
 
@@ -14,9 +14,9 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.6.0-slim.2`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.6.0-slim.4`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.41 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.42 MiB |
 | macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
 | macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
 | Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
@@ -61,7 +61,7 @@ Copy-Item -LiteralPath $file -Destination .\slim-agy.exe
 
 ---
 
-运行 `.\slim-agy.exe` 进入交互界面。中文 Windows 可以保留 CP936，程序会将当前控制台切换到 UTF-8，退出时分别还原输入和输出代码页。工具启动的 PowerShell 子进程也使用 UTF-8 传输输出。未配置密钥时，输入 `/login` 并按提示输入密钥，密钥不会回显。登录前仍能使用 `/help` 等本地命令。
+运行 `.\slim-agy.exe` 进入交互界面。中文 Windows 可以保留 CP936，程序会将当前控制台切换到 UTF-8，退出时分别还原输入和输出代码页。工具启动的 PowerShell 子进程也使用 UTF-8 传输输出。Windows 上的 `/copy`、`/copy N` 和 `/copy btw` 会直接向 `clip.exe` 写入带字节顺序标记的 UTF-16LE 文本，避免在 CP936 下复制中文、标点和表情符号时出现乱码。未配置密钥时，输入 `/login` 并按提示输入密钥，密钥不会回显。登录前仍能使用 `/help` 等本地命令。
 
 用退格键修改中文，用 Tab 补全命令或 `@` 文件路径，用 ↑ 和 ↓ 浏览历史。审批时输入 `y` 允许、`n 原因` 拒绝或 `e` 编辑，修改后的命令会再次接受审批。按 Ctrl+C 取消待处理的审批、正在执行的命令或流式回复。按 Esc 可收起补全列表、退出命令输入或中断生成。用 `/exit` 返回原终端。
 
@@ -77,6 +77,8 @@ slim-agy
 ```
 
 使用 `--provider anthropic` 连接 Anthropic Messages 接口，使用 `--provider openai` 连接兼容 Chat Completions 的服务，或使用 `--provider responses` 连接 OpenAI Responses API（`/v1/responses`）。命令行参数（`-m`/`--model`、`-i`/`--prompt-interactive`、`--fork`、`--agent`、`--disable-slash-commands`）优先，其后依次为环境变量（`AGY_PROVIDER`、`ANTHROPIC_*`、`OPENAI_*`、`DEEPSEEK_API_KEY`）、工作区配置和用户配置。
+
+三种协议都通过 `x-session-id` 请求头向所配置的服务商发送会话标识。多轮对话、工具调用、重试、压缩和 `resume` 恢复均沿用原标识。子代理会话、分叉会话以及通过 `/clear` 或 `/new` 新建的会话各有独立标识。缺少有效标识时，同一进程内的请求共用一个备用 UUID。
 
 `auth login` 在终端关闭回显并原子写入项目私有目录下的 `auth.json`。加上 `--global` 可写入跨项目使用的 `~/.agy-clone/auth.json`。Windows 限制为当前用户访问，Unix 目录权限为 `0700`，文件权限为 `0600`。
 
@@ -259,5 +261,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.0-slim.2` 对应上游 `1.6.0`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.0-slim.4` 对应上游 `1.6.0`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

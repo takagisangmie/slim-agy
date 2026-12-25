@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,19 @@ import (
 var binary, testHomes string
 
 func TestMain(m *testing.M) {
+	// A private copy of the test executable stands in for clip.exe. Capture
+	// each invocation in order without touching the desktop clipboard.
+	if dst := os.Getenv("AGY_TEST_CLIPBOARD"); dst != "" && strings.EqualFold(filepath.Base(os.Args[0]), "clip.exe") {
+		f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			panic(err)
+		}
+		_, err = io.Copy(f, os.Stdin)
+		if f.Close() != nil || err != nil || len(os.Args) != 1 {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	dir, err := os.MkdirTemp("", "agy-homes-")
 	if err != nil {
 		panic(err)

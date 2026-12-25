@@ -1055,7 +1055,7 @@ func printTurnError(out io.Writer, err error) {
 }
 
 func versionLine() string {
-	return version.Version + " fixes Windows console UTF-8, interactive input and API key setup. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
+	return version.Version + " fixes Unicode clipboard copies on Windows, including CP936. Sends a stable x-session-id on all three model protocols. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
 }
 
 func (e *Engine) printAgents(id string, out io.Writer) error {

@@ -185,7 +185,7 @@ func TestUpstreamToolFieldAliasesAndConcurrentSteps(t *testing.T) {
 	check(t, gotCall, "ServerName/ToolName alias failed")
 
 	// send_message with Recipient + @children, manage_subagents list/list_peers/kill_all.
-	started := make(chan struct{})
+	started := make(chan struct{}, 1) // The worker can signal before invoke_subagent returns.
 	release := make(chan struct{})
 	r.Delegate = func(ctx context.Context, id, dir, prompt string, d tools.Definition) (string, error) {
 		select {
@@ -258,7 +258,7 @@ func TestCLIAlignedFlagsAndSubcommands(t *testing.T) {
 
 	// agent (singular) & changelog
 	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "agent"), "general"), "agent singular")
-	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "changelog"), "1.6.0-slim.2"), "changelog")
+	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "changelog"), "1.6.0-slim.4"), "changelog")
 
 	// mcp add -e -H -t and enable/disable
 	runCLI(t, root, srv.URL, "", "mcp", "add", "-t", "http", "-H", "X-Auth: secret-val", "api", "https://example.invalid/mcp")

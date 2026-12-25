@@ -354,7 +354,7 @@ func (e *Engine) compact(ctx context.Context, id string, focus ...string) error 
 		if len(focus) > 0 && focus[0] != "" {
 			prompt = "Prioritize this user-specified focus in the handoff: " + focus[0] + "\n" + prompt
 		}
-		req := provider.Request{Model: e.Model, OutputConfig: outputConfig(e.Effort), MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}
+		req := provider.Request{SessionID: id, Model: e.Model, OutputConfig: outputConfig(e.Effort), MaxTokens: e.Config.MaxOutputTokens, Messages: []provider.Message{provider.User(prompt)}}
 		v, err := e.Client.Generate(ctx, req, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
@@ -513,6 +513,7 @@ func (e *Engine) btw(ctx context.Context, id, question string, out io.Writer) er
 	}
 	msgs := append(slices.Clone(history), provider.User(question))
 	req := provider.Request{
+		SessionID:    id,
 		System:       sys,
 		Model:        e.Model,
 		MaxTokens:    e.Config.MaxOutputTokens,
@@ -625,7 +626,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	h := hooks.Hooks{Events: mergedHooks}
 	h.Prompt = func(c context.Context, p, input string) (string, error) {
-		v, err := e.Client.Generate(c, provider.Request{Model: e.Model, OutputConfig: outputConfig(e.Effort), System: p, MaxTokens: cfg.MaxOutputTokens, Messages: []provider.Message{provider.User(input)}}, nil)
+		v, err := e.Client.Generate(c, provider.Request{SessionID: id, Model: e.Model, OutputConfig: outputConfig(e.Effort), System: p, MaxTokens: cfg.MaxOutputTokens, Messages: []provider.Message{provider.User(input)}}, nil)
 		if err == nil {
 			err = e.Manager.Store.Append(id, "usage", v.Usage)
 		}
@@ -760,7 +761,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		if err != nil {
 			return provider.Response{}, err
 		}
-		req := provider.Request{System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: r.Schemas(reg, plan.Planning)}
+		req := provider.Request{SessionID: id, System: sys, Model: model.ID, MaxTokens: cfg.MaxOutputTokens, Messages: msgs, Tools: r.Schemas(reg, plan.Planning)}
 		req.OutputConfig = outputConfig(model.Effort)
 		var delta func(string)
 		if emit != nil {

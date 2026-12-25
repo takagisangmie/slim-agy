@@ -9,7 +9,9 @@ import (
 	"agy/internal/provider"
 	"agy/internal/security"
 	"agy/internal/tools"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 )
 
 var reference = regexp.MustCompile(`(^|[ \t])@(?:"([^"\r\n]+)"|([^ \t\r\n]+))`)
@@ -72,11 +75,25 @@ func (e *Engine) terminalTool(ctx context.Context, id, name string, a tools.Args
 	return r.Execute(ctx, name, b)
 }
 
+// clip.exe can interpret unmarked UTF-8 as the active Windows code page.
+// Mark the pipe as UTF-16LE explicitly, including when the console is redirected.
+func windowsClipboardInput(text string) []byte {
+	units := utf16.Encode([]rune(text))
+	data := make([]byte, 2, 2+2*len(units))
+	data[0], data[1] = 0xff, 0xfe
+	for _, unit := range units {
+		data = binary.LittleEndian.AppendUint16(data, unit)
+	}
+	return data
+}
+
 func copyToClipboard(text string) bool {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "clip")
+		cmd = exec.Command("clip.exe")
+		cmd.Stdin = bytes.NewReader(windowsClipboardInput(text))
+		return cmd.Run() == nil
 	case "darwin":
 		cmd = exec.Command("pbcopy")
 	default:

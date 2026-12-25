@@ -124,6 +124,8 @@ type Tool struct {
 	Schema      any    `json:"input_schema"`
 }
 type Request struct {
+	// SessionID is transport metadata, never part of the model payload.
+	SessionID    string            `json:"-"`
 	Model        string            `json:"model"`
 	System       string            `json:"system,omitempty"`
 	Messages     []Message         `json:"messages"`
@@ -437,6 +439,7 @@ func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Re
 		return res, errors.New("invalid endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-session-id", sessionHeader(r.SessionID))
 	if bearer {
 		if c.Key != "" {
 			req.Header.Set("Authorization", "Bearer "+c.Key)

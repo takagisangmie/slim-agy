@@ -10,12 +10,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	binenc "encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestV9TeamworkAndOwlSubagents(t *testing.T) {
@@ -269,10 +272,11 @@ func TestV9LocalCommandsPrintSlashAndBTW(t *testing.T) {
 
 	// Test print-mode read-only slash commands without needing API call!
 	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/help"), "/teamwork"), "print /help")
-	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/changelog"), "1.6.0-slim.2"), "print /changelog")
+	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/changelog"), "1.6.0-slim.4"), "print /changelog")
 	check(t, strings.Contains(runCLINoAuth(t, root, "--output-format", "json", "-p", "/agents"), `"type":"result"`), "print json /agents")
 
 	var calls atomic.Int32
+	const sample = "我查看了 runs/ 下的 207 份 report.json → 1,792 去重，已完成！🚀"
 	var btwSawHistory atomic.Bool
 	var thirdTurnSawBTW atomic.Bool
 	srv := mock(t, func(i int, req provider.Request) provider.Block {
@@ -296,7 +300,7 @@ func TestV9LocalCommandsPrintSlashAndBTW(t *testing.T) {
 			return message("main-2")
 		}
 		_ = n
-		return message("main-1")
+		return message(sample)
 	})
 
 	script := strings.Join([]string{
@@ -318,7 +322,27 @@ func TestV9LocalCommandsPrintSlashAndBTW(t *testing.T) {
 		"/quit",
 	}, "\n") + "\n"
 
+	// Isolate clipboard utilities on every OS. On Windows exercise the real
+	// subprocess pipe with a recorder in place of the system clipboard.
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	capture := filepath.Join(bin, "capture.bin")
+	if runtime.GOOS == "windows" {
+		exe, err := os.Executable()
+		must(t, err)
+		data, err := os.ReadFile(exe)
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(bin, "clip.exe"), data, 0700))
+		t.Setenv("AGY_TEST_CLIPBOARD", capture)
+	}
 	out := runCLI(t, root, srv.URL, script)
+	if runtime.GOOS == "windows" {
+		got, err := os.ReadFile(capture)
+		must(t, err)
+		var want bytes.Buffer
+		must(t, binenc.Write(&want, binenc.LittleEndian, utf16.Encode([]rune("\uFEFFbtw-answer-42\uFEFF"+sample))))
+		check(t, bytes.Equal(got, want.Bytes()) && strings.Count(out, "clipboard=true") == 2, "incorrect Windows clipboard data", got, out)
+	}
 	check(t, btwSawHistory.Load(), "/btw received current session history")
 	check(t, !thirdTurnSawBTW.Load(), "/btw did not mutate persistent transcript")
 	check(t, strings.Contains(out, "[btw] btw-answer-42"), "btw output", out)
