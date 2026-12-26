@@ -13,10 +13,39 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
-var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /open /permissions /plan /plugin /plugins /quit /quota /rename /review-agent /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
+var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /open /permissions /plan /plugin /plugins /projects /quit /quota /rename /review-agent /resume /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
 
+// Use the first sentence in the user's own language without an extra model call.
+func localTitle(prompt string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
+	line = strings.Join(strings.Fields(safeField(security.Redact(line))), " ")
+	if strings.HasPrefix(line, "/") || strings.HasPrefix(line, "<") {
+		return ""
+	}
+	for i, c := range line {
+		if strings.ContainsRune("。！？!?", c) {
+			line = line[:i]
+			break
+		}
+	}
+	switch strings.ToLower(strings.Trim(line, " .,!，。！")) {
+	case "hi", "hello", "hey", "hello there", "good morning", "thank you", "thanks", "你好", "您好", "谢谢", "早上好":
+		return ""
+	}
+	if len(strings.Fields(line)) == 1 && strings.IndexFunc(line, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) || !unicode.IsLetter(r)
+	}) < 0 {
+		return ""
+	}
+	rs := []rune(line)
+	if len(rs) > 72 {
+		return string(rs[:71]) + "…"
+	}
+	return line
+}
 func closest(cmd string) string {
 	best, score := "/help", len(cmd)+2
 	for _, word := range commands {

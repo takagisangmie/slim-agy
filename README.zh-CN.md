@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.6.0-slim.4`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游 `1.5.32` 至 `1.6.0` 的本地命令行改进。
+**`slim-agy`（`1.6.4-slim.1`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游至 `1.6.4` 的本地命令行改进。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.0-slim.4`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.4-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
 
 ---
 
@@ -14,13 +14,13 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.6.0-slim.4`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.6.4-slim.1`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.42 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 9.06 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.57 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.42 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 10.17 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.96 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 9.25 MiB |
 
 ### macOS 与 Linux
 
@@ -120,7 +120,17 @@ slim-agy mcp remove docs
 
 在交互模式下，模型生成或命令运行期间按 Ctrl+C 可返回提示符。彩色终端会突出显示工具标题、步骤状态和 `/diff` 的统一差异。设置 `NO_COLOR` 可关闭着色，重定向与 JSON 输出会自动关闭着色。当文件已被外部修改或无法安全显示详细差异时，仍保留行数摘要。
 
-## 1.6.0 的本地项目与配置
+## 1.6.1–1.6.4 本地更新
+
+本机参照程序报告的版本为 `1.6.4`，内置更新记录最新一节为 `1.6.3`。该程序没有单列 `1.6.4` 的说明，下列内容按本仓实际实现和验证的行为整理。
+
+- **插件与权限。** 支持读取 Agent Plugins 1.1 的 `hooks.json`，处理 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse` 和 `Stop`。请先检查显示的命令，再执行 `slim-agy plugin enable 名称 --yes`。标记为 `needs review` 的插件在确认前保持停用，钩子文件变化后须重新审核。`/hooks` 将插件钩子标为只读。钩子改写工具参数后，程序会按新参数检查权限并发送 ACP 通知。显式询问规则优先于已保存的允许规则。设置 `HGMERGE`、`P4EDITOR`、`PYTHONUSERBASE` 等启动变量的命令需要精确授权。
+- **编辑与工具。** `edit_file` 拒绝缺少替换字段或替换值为 `null` 的请求。需要删除时请显式传入 `"Replacement":""`。覆盖和编辑保留原文件统一的换行格式。`read_file` 默认省略行号，可用 `IncludeLineNumbers` 开启。支持在本地提取 DOCX、PPTX、XLSX、ODT、ODP 和 ODS 的文本，不运行宏或公式。读取 XLSX 可指定 `"SpreadsheetOptions":{"Sheet":"Prices","Range":"A1:C20"}`。压缩文件上限为 64 MiB，解压的 XML 和提取文本各限 16 MiB。
+- **会话与代理。** `/resume` 列出会话，`/resume 编号` 恢复指定会话，`/projects` 列出当前项目和最近使用的最多十个具名项目。`--no-server` 显式采用内置独立运行方式。`-i` 支持本地命令，兼容 Kitty 键盘协议的终端支持 Shift+Backspace。程序在本地根据首条请求生成标题并跳过问候语。`/grill-me` 按组提问并给出建议答案。压缩时保留需要重读的技能路径。相邻且可安全并行的工具最多同时运行 16 个。同批工具失败后跳过后续 `swarm_wait`。分支工作树复制本地改动时跳过嵌套仓库，启动失败时清理未使用的工作树。
+- **MCP 与 ACP。** 设置、插件清单和 MCP 配置支持 UTF-8 字节序标记、注释与尾逗号。工作区 `mcp_config.json` 可补充 `.mcp.json`。MCP 支持交互表单、排队取消和 HTTP/2 保活，拒绝网址跳转请求和无人值守表单。ACP 支持纯图片输入，加载和恢复会话时遵循 `cwd`。打印模式区分可重试的超时与不可重试的证书错误和模型不可用错误。
+- **同步范围。** 三种接口直连协议继续使用会话内稳定的 `x-session-id`。不包含谷歌账号登录、云端计费、托管插件市场、OAuth、共享服务、远程控制、专有界面、语音及 Gemini 媒体切片。本地工作流运行普通 Python 脚本，不提供托管代理的预算接口。保留零遥测，不包含 OTLP 导出器。
+
+## 本地项目与配置
 
 用 `slim-agy --project review` 启动具名项目，在同一工作区执行 `slim-agy --project review --continue` 恢复会话。`--new-project` 会生成编号并输出到标准错误流。各项目的会话、工件和设置分别存入 `~/.agy-clone/projects/<工作区哈希>/scopes/<项目名哈希>/`。凭据、已安装的插件和已保存的 MCP 服务在工作区内共享。不传这两个参数时沿用原有工作区历史。
 
@@ -142,7 +152,7 @@ slim-agy mcp remove docs
 
 ## 请求体积与输出上限
 
-普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,745 字节**，比原先的 8,148 字节减少 54.0%。实际词元数量取决于模型。
+普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,831 字节**，比原先的 8,148 字节减少 53.0%。实际词元数量取决于模型。
 
 代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `search`、`artifacts`、`plan`、`subagent`、`swarm`、`mcp`、`web`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
 
@@ -178,7 +188,7 @@ slim-agy resume SESSION_ID
 | `!命令` | 直接运行本地命令，仍受显式审批规则、沙箱和计划模式限制。 |
 | `/rules`、`/skills`、`/mcp`、`/hooks`、`/permissions` | 查看已加载的规则路径、技能元数据、允许使用的服务名称、钩子与权限规则。 |
 | `/plugin [list\|install\|uninstall\|enable\|disable\|import\|validate]` | 管理本地插件（`plugin.json`、`.claude-plugin`、`.gemini-plugin`、`gemini-extension.json`），自动加载技能、规则、工作流、子代理、钩子与 MCP 配置。 |
-| `/teamwork`、`/boost`、`/review-agent`、`/grill-me`、`/learn`、`/goal` | 调用内置 Teamwork 多代理编排（支持 `[skip-interview]` 与 `/teamwork-*`）、Owl 深度代理（`deepcoder`/`deepinvestigator`）、只读代码审阅、逐分支需求访谈、规则/技能沉淀或持久 `/goal` 循环（`<!-- GOAL_COMPLETE -->`）。 |
+| `/teamwork`、`/boost`、`/review-agent`、`/grill-me`、`/learn`、`/goal` | 调用内置 Teamwork 多代理编排（支持 `[skip-interview]` 与 `/teamwork-*`）、Owl 深度代理（`deepcoder`/`deepinvestigator`）、只读代码审阅、分组需求访谈、规则/技能沉淀或持久 `/goal` 循环（`<!-- GOAL_COMPLETE -->`）。 |
 | `/btw <问题>`、`/copy [N\|btw]`、`/add-dir [目录]`、`/tasks`、`/memory`、`/rename`、`/thinking` | 在不污染主会话的前提下发起旁路提问、复制回复、附加工作目录、查看后台任务或记忆、重命名会话或切换推理强度。 |
 | `/steps`、`/artifacts`、`/artifacts task.md`、`/diff` | 查看步骤、列出或读取会话工件、查看文件改动。 |
 | `/usage`、`/cost`、`/context`、`/quota` | 在本地查看累计词元、未缓存输入、缓存读取、输出、缓存命中率和上下文大小。 |
@@ -261,5 +271,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.0-slim.4` 对应上游 `1.6.0`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.4-slim.1` 对应上游 `1.6.4`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

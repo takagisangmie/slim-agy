@@ -13,12 +13,23 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var ErrDisconnected = errors.New("MCP disconnected")
 
-func initializeParams() object {
-	return object{"protocolVersion": "2025-03-26", "capabilities": object{}, "clientInfo": object{"name": "slim-agy", "version": version.Version}}
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 20 * time.Second, PingTimeout: 10 * time.Second}
+	return t
+}()
+
+func initializeParams(ctx context.Context) object {
+	caps := object{}
+	if askFor(ctx) != nil {
+		caps["elicitation"] = object{"form": object{}}
+	}
+	return object{"protocolVersion": "2025-03-26", "capabilities": caps, "clientInfo": object{"name": "slim-agy", "version": version.Version}}
 }
 
 type httpSession struct {
@@ -27,12 +38,17 @@ type httpSession struct {
 	seq          int
 }
 
-func (h *httpSession) post(ctx context.Context, url string, headers map[string]string, method string, params object, proxy *security.Proxy) (json.RawMessage, error) {
+func (c *Client) post(ctx context.Context, url string, headers map[string]string, method string, params object, proxy *security.Proxy) (json.RawMessage, error) {
+	h := &c.http
 	body := object{"jsonrpc": "2.0", "method": method}
 	if params != nil {
 		body["params"] = params
 	}
 	notify := method == "notifications/initialized"
+	if method == "" {
+		body = params
+		notify = true
+	}
 	if !notify {
 		h.seq++
 		body["id"] = h.seq
@@ -61,7 +77,7 @@ func (h *httpSession) post(ctx context.Context, url string, headers map[string]s
 			return nil, errors.New(why)
 		}
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -90,16 +106,22 @@ func (h *httpSession) post(ctx context.Context, url string, headers map[string]s
 	rd := io.LimitReader(resp.Body, maxFrame+1)
 	decode := func(raw []byte) (json.RawMessage, error) {
 		var msg struct {
-			JSONRPC    string
-			ID, Result json.RawMessage
-			Method     string
-			Error      *rpcError
+			JSONRPC            string
+			ID, Result, Params json.RawMessage
+			Method             string
+			Error              *rpcError
 		}
 		if len(raw) > maxFrame || json.Unmarshal(raw, &msg) != nil || msg.JSONRPC != "2.0" {
 			return nil, errors.New("invalid MCP JSON-RPC response")
 		}
-		if msg.Method != "" && len(msg.ID) == 0 {
-			return nil, nil
+		if msg.Method != "" {
+			if len(msg.ID) == 0 {
+				return nil, nil
+			}
+			if method == "initialize" {
+				return nil, errors.New("unexpected MCP initialization request")
+			}
+			return c.post(ctx, url, headers, "", answer(ctx, msg.Method, msg.ID, msg.Params), proxy)
 		}
 		if string(msg.ID) != strconv.Itoa(h.seq) {
 			return nil, errors.New("unexpected MCP response id")
@@ -107,7 +129,7 @@ func (h *httpSession) post(ctx context.Context, url string, headers map[string]s
 		if msg.Error != nil {
 			return nil, msg.Error
 		}
-		if len(msg.Result) == 0 || string(msg.Result) == "null" {
+		if len(msg.Result) == 0 || msg.Result[0] != '{' {
 			return nil, errors.New("missing MCP result")
 		}
 		return msg.Result, nil
@@ -139,13 +161,17 @@ func (h *httpSession) post(ctx context.Context, url string, headers map[string]s
 	if err != nil || len(b) == 0 {
 		return nil, ErrDisconnected
 	}
-	return decode(b)
+	result, err := decode(b)
+	if result == nil && err == nil {
+		return nil, ErrDisconnected
+	}
+	return result, err
 }
 func (c *Client) httpCall(ctx context.Context, url string, headers map[string]string, method string, params object) (json.RawMessage, error) {
 	h := &c.http
 	if !h.ready {
 		*h = httpSession{}
-		raw, err := h.post(ctx, url, headers, "initialize", initializeParams(), c.Proxy)
+		raw, err := c.post(ctx, url, headers, "initialize", initializeParams(ctx), c.Proxy)
 		if err != nil {
 			c.state.Store("initialization failed")
 			if strings.Contains(err.Error(), "authorization required") {
@@ -161,13 +187,13 @@ func (c *Client) httpCall(ctx context.Context, url string, headers map[string]st
 			return nil, errors.New("MCP initialize: missing protocolVersion")
 		}
 		h.protocol = info.ProtocolVersion
-		if _, err = h.post(ctx, url, headers, "notifications/initialized", nil, c.Proxy); err != nil {
+		if _, err = c.post(ctx, url, headers, "notifications/initialized", nil, c.Proxy); err != nil {
 			return nil, fmt.Errorf("MCP notifications/initialized: %w", err)
 		}
 		c.connected(info.Capabilities)
 		h.ready = true
 	}
-	data, err := h.post(ctx, url, headers, method, params, c.Proxy)
+	data, err := c.post(ctx, url, headers, method, params, c.Proxy)
 	if err != nil {
 		var rpc *rpcError
 		if !errors.As(err, &rpc) {

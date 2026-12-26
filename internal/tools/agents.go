@@ -592,7 +592,26 @@ func (r *Runtime) launch(ctx context.Context, m *Member, prompt string, branch b
 			err = isolateWorkspace(run, root, m.dir, "agy-"+m.ID)
 		}
 		if err == nil {
+			var count int
+			if branch {
+				old, _ := r.Manager.Store.Load(m.ID)
+				count = len(old)
+			}
 			out, err = m.delegate(run, m.ID, m.dir, prompt, m.definition)
+			if err != nil && branch {
+				if steps, e := r.Manager.Store.Load(m.ID); e == nil {
+					launched := false
+					for _, st := range steps[min(count, len(steps)):] {
+						if st.Role == "user" {
+							launched = true
+							break
+						}
+					}
+					if !launched {
+						cleanupWorkspace(root, m.dir, "agy-"+m.ID)
+					}
+				}
+			}
 		}
 		t.mu.Lock()
 		defer t.mu.Unlock()

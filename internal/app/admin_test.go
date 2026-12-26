@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,10 +27,13 @@ func TestWorkspaceRoots(t *testing.T) {
 	if err = os.WriteFile(file, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", file} {
-		if _, err = workspaceRoots(base, []string{bad}, &warnings); err == nil || !strings.Contains(err.Error(), "invalid --add-dir") {
-			t.Fatal(err)
-		}
+	warnings.Reset()
+	roots, err = workspaceRoots(base, []string{file, file, extra}, &warnings)
+	if err != nil || len(roots) != 2 || roots[0] != base || roots[1] != extra || strings.Count(warnings.String(), "skipping --add-dir") != 1 || !strings.Contains(warnings.String(), strconv.Quote(file)) {
+		t.Fatal(roots, err, warnings.String())
+	}
+	if _, err = workspaceRoots(base, []string{""}, &warnings); err == nil || !strings.Contains(err.Error(), "invalid --add-dir") {
+		t.Fatal(err)
 	}
 }
 func TestAdminLocationsAndDefaults(t *testing.T) {

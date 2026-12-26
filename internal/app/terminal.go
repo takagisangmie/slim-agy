@@ -127,6 +127,8 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		}
 		fmt.Fprintln(out, row)
 		fmt.Fprintln(out, "Use @path for files, !command for local execution, //text to send /text. /plan toggles read-only mode. Ctrl+C cancels the current turn.")
+	case "/projects":
+		return true, e.listProjects(out)
 	case "/status":
 		return true, e.status(*id, out)
 	case "/history", "/branches", "/export", "/last":
@@ -183,6 +185,9 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		slices.Sort(names)
 		for _, ev := range names {
 			fmt.Fprintf(out, "%s: %d handler(s)\n", ev, len(merged[ev]))
+			for _, h := range assets.Hooks[ev] {
+				fmt.Fprintln(out, "  plugin (read-only)", safeField(security.Redact(h.Command+h.Prompt)))
+			}
 		}
 	case "/permissions":
 		arg = strings.TrimSpace(arg)
@@ -239,7 +244,15 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		e.invalidateEnvironmentCache()
 		fmt.Fprintf(out, "Workspace roots (%d): %s\n", len(next), security.Redact(strings.Join(next, ", ")))
 	case "/plugin", "/plugins":
-		return true, e.managePlugins(strings.Fields(arg), out)
+		args := strings.Fields(arg)
+		if strings.HasPrefix(arg, "install \"") {
+			path, after, ok := strings.Cut(strings.TrimPrefix(arg, "install \""), "\"")
+			if !ok {
+				return true, errors.New("unclosed plugin path")
+			}
+			args = append([]string{"install", path}, strings.Fields(after)...)
+		}
+		return true, e.managePlugins(args, out)
 	case "/memory":
 		sub, rest, _ := strings.Cut(strings.TrimSpace(arg), " ")
 		rest = strings.TrimSpace(rest)
@@ -437,6 +450,38 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		}
 		hit := float64(u.CacheRead) * 100 / float64(max(1, u.Input+u.CacheRead))
 		fmt.Fprintf(out, "input=%d cache_read=%d output=%d cache_hit_rate=%.2f%%\n", u.Input, u.CacheRead, u.Output, hit)
+	case "/resume":
+		ids, err := e.Manager.Store.List()
+		if err != nil {
+			return true, err
+		}
+		if arg == "" {
+			if len(ids) == 0 {
+				fmt.Fprintln(out, "No saved sessions.")
+			}
+			for _, candidate := range ids {
+				fmt.Fprintln(out, candidate)
+			}
+			fmt.Fprintln(out, "Use /resume ID or /resume --last.")
+			return true, nil
+		}
+		if arg == "--last" && len(ids) > 0 {
+			arg = ids[0]
+		}
+		if !slices.Contains(ids, arg) {
+			return true, errors.New("unknown conversation")
+		}
+		steps, err := e.Manager.Store.Load(arg)
+		if err != nil {
+			return true, err
+		}
+		prevMode, prevModel, prevPlan := e.Mode, e.Model, e.planLocked
+		if err = e.resumeState(arg, steps, out); err != nil {
+			e.Mode, e.Model, e.planLocked = prevMode, prevModel, prevPlan
+			return true, err
+		}
+		e.leaveSession(*id)
+		*id = arg
 	case "/clear", "/new":
 		e.leaveSession(*id)
 		*id = cascade.ID()
@@ -477,7 +522,7 @@ func isReadOnlyPrintSlash(prompt string) bool {
 	switch strings.ToLower(cmd) {
 	case "/hooks", "/model":
 		return strings.TrimSpace(arg) == ""
-	case "/help", "/changelog", "/config", "/settings", "/rules", "/skills", "/agents", "/usage", "/quota", "/cost", "/context", "/status", "/history", "/branches", "/steps", "/tasks", "/last":
+	case "/help", "/changelog", "/config", "/settings", "/rules", "/skills", "/agents", "/projects", "/usage", "/quota", "/cost", "/context", "/status", "/history", "/branches", "/steps", "/tasks", "/last":
 		return true
 	case "/permissions", "/memory", "/plugin", "/plugins", "/artifact", "/artifacts":
 		return true
@@ -512,7 +557,7 @@ func (e *Engine) tryPrintSlash(ctx context.Context, id *string, prompt string, o
 	case "/config", "/settings":
 		current := e.Auth
 		current.Model = e.Model
-		return true, current.status(out)
+		return true, current.status(out, e.Sandbox || e.Mode == "auto")
 	case "/usage", "/quota":
 		return true, e.usage([]string{*id}, out)
 	case "/diff":

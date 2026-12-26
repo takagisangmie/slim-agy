@@ -258,7 +258,7 @@ func TestCLIAlignedFlagsAndSubcommands(t *testing.T) {
 
 	// agent (singular) & changelog
 	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "agent"), "general"), "agent singular")
-	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "changelog"), "1.6.0-slim.4"), "changelog")
+	check(t, strings.Contains(runCLI(t, root, srv.URL, "", "changelog"), "1.6.4-slim.1"), "changelog")
 
 	// mcp add -e -H -t and enable/disable
 	runCLI(t, root, srv.URL, "", "mcp", "add", "-t", "http", "-H", "X-Auth: secret-val", "api", "https://example.invalid/mcp")

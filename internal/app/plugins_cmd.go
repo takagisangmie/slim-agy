@@ -11,6 +11,9 @@ import (
 )
 
 func (e *Engine) managePlugins(args []string, out io.Writer) error {
+	if err := plugins.CheckRegistry(e.profile()); err != nil {
+		return err
+	}
 	sub := "list"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = strings.ToLower(args[0])
@@ -18,6 +21,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 	}
 	jsonOut := e.JSONOut
 	strict := false
+	confirmed := false
 	customName := ""
 	var rest []string
 	for i := 0; i < len(args); i++ {
@@ -41,12 +45,29 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 			} else {
 				return errors.New("missing value for --name")
 			}
-		case "y", "yes", "force":
+		case "y", "yes":
+			confirmed = true
+		case "force":
 		default:
 			return fmt.Errorf("unknown plugin flag %s", s)
 		}
 	}
 
+	review := func(p plugins.Plugin) error {
+		if !p.NeedsReview {
+			return nil
+		}
+		if !jsonOut {
+			fmt.Fprintln(out, "Plugin hooks need review. Inspect before enabling with plugin enable", safeField(p.Dir), "--yes")
+			for _, cmd := range p.HookCommands {
+				fmt.Fprintln(out, safeField(cmd))
+			}
+		}
+		if confirmed {
+			return plugins.Approve(e.profile(), p)
+		}
+		return nil
+	}
 	switch sub {
 	case "list", "ls":
 		list := plugins.Discover(e.profile(), e.Roots)
@@ -62,6 +83,9 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 			if !p.Enabled {
 				state = "disabled"
 			}
+			if p.NeedsReview {
+				state = "needs review"
+			}
 			fmt.Fprintf(out, "%s (%s) [%s] skills=%d rules=%d agents=%d workflows=%d hooks=%v mcp=%d %s\n",
 				p.Name, p.Format, state, p.SkillsCount, p.RulesCount, p.AgentsCount, p.Workflows, p.HasHooks, len(p.MCPServers), security.Redact(p.Path))
 		}
@@ -70,9 +94,17 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) == 0 {
 			return errors.New("usage: plugin install <path|zip|git-url> [--name NAME]")
 		}
+		e.closeServers()
 		p, err := plugins.Install(e.profile(), rest[0], customName)
 		if err != nil {
 			return err
+		}
+		if err = review(p); err != nil {
+			return err
+		}
+		if confirmed && p.NeedsReview {
+			p.NeedsReview = false
+			p.Enabled = true
 		}
 		e.invalidateEnvironmentCache()
 		if jsonOut {
@@ -84,6 +116,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) == 0 {
 			return errors.New("usage: plugin uninstall <name>")
 		}
+		e.closeServers()
 		if err := plugins.Uninstall(e.profile(), rest[0]); err != nil {
 			return err
 		}
@@ -93,6 +126,22 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 	case "enable":
 		if len(rest) == 0 {
 			return errors.New("usage: plugin enable <name>")
+		}
+		found := false
+		for _, p := range plugins.Discover(e.profile(), e.Roots) {
+			if p.Dir == rest[0] || p.Name == rest[0] {
+				found = true
+				if err := review(p); err != nil {
+					return err
+				}
+				if p.NeedsReview && !confirmed {
+					return errors.New("plugin needs review before enable")
+				}
+				break
+			}
+		}
+		if !found {
+			return errors.New("plugin not found")
 		}
 		if err := plugins.SetEnabled(e.profile(), rest[0], true); err != nil {
 			return err
@@ -118,6 +167,7 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 		if len(rest) > 1 {
 			srcDir = rest[1]
 		}
+		e.closeServers()
 		imported, err := plugins.ImportFrom(e.profile(), rest[0], srcDir)
 		if err != nil {
 			return err

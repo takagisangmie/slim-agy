@@ -78,7 +78,7 @@ func (e *Engine) environment(r *tools.Runtime) (environment, error) {
 		root := r.Roots[0]
 		rules := harness.LoadRules(filepath.Join(root, ".agy-clone", "global"), root, 16384)
 		for _, dir := range assets.RuleDirs {
-			rules = append(rules, harness.LoadRules("", dir, 16384)...)
+			rules = append(rules, harness.PluginRules(dir, 16384)...)
 		}
 		h = environment{root, runtime.GOOS, tools.ShellPath(), branch(root), rules, r.Skills}
 		if err = r.Record("environment", h); err != nil {

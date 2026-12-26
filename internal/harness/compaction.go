@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -25,6 +27,7 @@ func MaxTokenLimit(w, r, l int) int {
 }
 
 type CortexStepCheckpoint struct {
+	Skills    []string          `json:"read_skills,omitempty"`
 	Start     int               `json:"included_step_index_start"`
 	End       int               `json:"included_step_index_end"`
 	Intent    string            `json:"user_intent"`
@@ -45,6 +48,7 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 	c.Start = steps[0].Index
 	c.End = steps[len(steps)-1].Index
 	records := make([]cascade.Step, 0, len(steps))
+	skillCalls := map[string]string{}
 	for _, st := range steps {
 		if st.Role == "environment" || st.Role == "usage" {
 			continue
@@ -67,6 +71,22 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 				c.Artifacts = old.Artifacts
 				c.Diffs = old.Diffs
 				c.Intent = old.Intent
+				c.Skills = slices.Clone(old.Skills)
+			}
+		case "assistant", "tool":
+			var blocks []provider.Block
+			if json.Unmarshal(st.Content, &blocks) == nil {
+				for _, b := range blocks {
+					if b.Type == "tool_use" && b.Name == "read_file" {
+						var a struct{ Path string }
+						if json.Unmarshal(b.Input, &a) == nil && strings.EqualFold(filepath.Base(strings.ReplaceAll(a.Path, "\\", "/")), "SKILL.md") {
+							skillCalls[b.ID] = a.Path
+						}
+					}
+					if p := skillCalls[b.ToolUseID]; p != "" && b.Type == "tool_result" && !b.IsError && !slices.Contains(c.Skills, p) {
+						c.Skills = append(c.Skills, p)
+					}
+				}
 			}
 		case "steps":
 			c.Steps = st.Content
@@ -96,6 +116,9 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 		if e != nil {
 			return c, e
 		}
+		if len(c.Skills) > 0 {
+			prompt += "\nRetain the paths of skills already read and remind the next agent to re-read them: " + strings.Join(c.Skills, ", ")
+		}
 		summary, e := summarize(prompt)
 		if provider.PermanentRequestError(e) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
 			return c, e
@@ -116,6 +139,9 @@ func Checkpoint(steps []cascade.Step, summarize func(string) (string, error)) (C
 func (c CortexStepCheckpoint) Handoff() string {
 	var b strings.Builder
 	b.WriteString("Conversation summary\n" + c.Summary)
+	if len(c.Skills) > 0 {
+		b.WriteString("\nRe-read applicable skills before continuing: " + strings.Join(c.Skills, ", "))
+	}
 	if len(c.Steps) > 0 {
 		b.WriteString("\nSteps: " + string(c.Steps))
 	}

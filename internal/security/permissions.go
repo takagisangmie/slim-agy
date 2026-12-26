@@ -87,6 +87,11 @@ func splitPowerShell(line string) ([]string, error) {
 	push(len(line))
 	return out, nil
 }
+
+// These inline assignments can change the program or configuration used by
+// an otherwise familiar command. Only an exact saved grant can authorize it.
+var launcherEnv = regexp.MustCompile(`(?i)(?:^|[\s;&|])(?:\$env:)?(?:HGMERGE|HG|CHGHG|HGEDITOR|HGRCPATH|P4MERGE|P4EDITOR|P4PAGER|P4CONFIG|P4DIFF|P4ENVIRO|DIFF|MERGE|PWD|PYTHONUSERBASE|PYTHONEXECUTABLE|PYTHONBREAKPOINT|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|RUNFILES_DIR|RUNFILES_MANIFEST_FILE|JAVA_RUNFILES|JAVABIN|JVM_FLAGS|JAVA_TOOL_OPTIONS|JAVA_HOME|JDK_JAVA_OPTIONS|PATH|LD_PRELOAD|GIT_SSH_COMMAND|GIT_CONFIG(?:_GLOBAL)?|BASH_ENV)\s*=`)
+
 func (r *Resource) Normalize() {
 	shell := strings.ToLower(CommandSuggestion(filepath.Base(strings.ReplaceAll(r.Shell, `\`, "/"))))
 	if shell == "bash" || shell == "sh" || shell == "cmd" || shell == "pwsh" || shell == "powershell" {
@@ -172,6 +177,9 @@ func (s *PermissionGrantStore) Decide(r Resource) Access {
 func (s *PermissionGrantStore) DecideWithFallback(r Resource, fallback Access) Access {
 	if r.Internal || r.OrganizationBlocked || r.DisabledSkill || r.FileBlocked || (r.Action == "url" || r.Action == "read_url") && InternalURL(r.Target) {
 		return Deny
+	}
+	if commandAction(r.Action) && launcherEnv.MatchString(r.Target) {
+		r.RequireExactMatch = true
 	}
 	exact := r.RequireExactMatch
 	r.Normalize()
@@ -284,4 +292,21 @@ func ExpandHome(s string) string {
 		return home
 	}
 	return filepath.Join(home, strings.ReplaceAll(s[2:], `\`, "/"))
+}
+
+// CustomizationPath permits links to rules and skills within a trusted
+// discovery root. Ordinary file tools retain the stricter no-link policy.
+func CustomizationPath(base, rel string) (string, error) {
+	if !PathAllowed(rel, false) {
+		return "", errors.New("invalid customization path")
+	}
+	root, err := PhysicalPath(base)
+	if err != nil {
+		return "", err
+	}
+	path, err := PhysicalPath(filepath.Join(root, rel))
+	if err != nil {
+		return "", err
+	}
+	return Resolve([]string{root}, path, false)
 }

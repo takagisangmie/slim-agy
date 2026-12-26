@@ -18,6 +18,11 @@ type Skill struct {
 	root        string
 }
 
+// PluginSkill retains the validated plugin skills root for read-time checks.
+func PluginSkill(root, name, description, path string) Skill {
+	return Skill{root: root, Name: name, Description: description, Path: path}
+}
+
 // Resolve again at read time, without granting access to other files under home.
 func (s Skill) Resolve() (string, error) {
 	return security.Resolve([]string{s.root}, s.Path, false)
@@ -29,7 +34,7 @@ func Discover(project string) []Skill {
 	if override := os.Getenv("AGY_SKILLS_DIR"); override != "" {
 		dirs = append(dirs, dir{override, "."})
 	} else if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, dir{home, ".agents/skills"})
+		dirs = append(dirs, dir{home, ".agents/skills"}, dir{home, ".gemini/config/skills"}, dir{home, ".gemini/antigravity-cli/skills"})
 	}
 	out := []Skill{}
 	seen := map[string]bool{}
@@ -38,20 +43,32 @@ func Discover(project string) []Skill {
 		if err != nil {
 			continue
 		}
+		root, err = security.PhysicalPath(root)
+		if err != nil {
+			continue
+		}
 		info, err := os.Lstat(root)
 		if err != nil || !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			continue
 		}
-		base, err := security.Resolve([]string{root}, d.sub, false)
+		base, err := security.CustomizationPath(root, d.sub)
 		if err != nil {
 			continue
 		}
 		entries, _ := os.ReadDir(base)
 		for _, e := range entries {
-			if !e.IsDir() {
+			if e.Type().IsRegular() {
 				continue
 			}
-			s := Skill{root: root, Path: filepath.Join(base, e.Name(), "SKILL.md")}
+			md, err := security.CustomizationPath(root, filepath.Join(d.sub, e.Name(), "SKILL.md"))
+			if err != nil {
+				continue
+			}
+			info, err := os.Lstat(md)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			s := Skill{root: root, Path: md}
 			if _, err = s.Resolve(); err != nil {
 				continue
 			}

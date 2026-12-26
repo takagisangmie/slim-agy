@@ -116,7 +116,7 @@ func (m *Machine) save(role string, v any) error {
 }
 func (m *Machine) startConcurrentSiblings(ctx context.Context, calls []provider.Block, i int, s Scheduler) int {
 	first := i
-	for i < len(calls) {
+	for i < len(calls) && i-first < 16 {
 		call := calls[i]
 		t := m.Tools[call.Name]
 		parallel := tools.Concurrent(t)
@@ -125,9 +125,9 @@ func (m *Machine) startConcurrentSiblings(ctx context.Context, calls []provider.
 		}
 		m.event(PENDING, call.Name, "")
 		go func(k int) {
-			m.event(RUNNING, call.Name, "", call.ID)
 			var result tools.Result
-			e := m.Hooks.Run(ctx, "PreToolUse", call)
+			e := m.Hooks.Run(ctx, "PreToolUse", &call)
+			m.event(RUNNING, call.Name, security.Redact(string(call.Input)), call.ID)
 			if e == nil {
 				if t == nil {
 					e = errors.New("unknown or disallowed tool")
@@ -155,7 +155,14 @@ func (m *Machine) advanceToolDispatch(ctx context.Context, calls []provider.Bloc
 	}
 	var final string
 	stop := false
+	failed := false
 	for i := 0; i < len(calls); {
+		if failed && calls[i].Name == "swarm_wait" {
+			replies[i] = provider.Block{Type: "tool_result", ToolUseID: calls[i].ID, IsError: true, Content: "wait skipped after tool error, resolve the failure first"}
+			m.event(ERROR, calls[i].Name, replies[i].Content, calls[i].ID)
+			i++
+			continue
+		}
 		next := m.startConcurrentSiblings(ctx, calls, i, s)
 		m.event(WAITING, "", "")
 		for k := i; k < next; k++ {
@@ -164,6 +171,7 @@ func (m *Machine) advanceToolDispatch(ctx context.Context, calls []provider.Bloc
 			v := c.result.Text
 			status := DONE
 			if c.err != nil {
+				failed = true
 				if errors.Is(c.err, mcp.ErrDisconnected) {
 					m.last = ""
 					m.repeat = 0

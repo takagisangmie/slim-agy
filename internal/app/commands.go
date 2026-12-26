@@ -78,11 +78,11 @@ func (e *Engine) usageReport(_ context.Context, id string) (string, error) {
 
 func (e *Engine) acpCommands() []acp.Command {
 	commands := []acp.Command{{Name: "usage", Description: "Estimate current context and show cumulative token usage locally", Run: e.usageReport}}
-	commands = append(commands, acp.Command{Name: "skills", Description: "List discovered skills", Hidden: !e.Admin.feature("skills"), Run: func(context.Context, string) (string, error) {
+	commands = append(commands, acp.Command{Name: "skills", Description: "List discovered skills", Hidden: !e.Admin.feature("skills"), Run: func(ctx context.Context, _ string) (string, error) {
 		if !e.Admin.feature("skills") {
 			return "", adminDenied("skills")
 		}
-		b, err := json.Marshal(skills.Discover(e.Roots[0]))
+		b, err := json.Marshal(skills.Discover(first(acp.Cwd(ctx), e.Roots[0])))
 		return string(b), err
 	}})
 	commands = append(commands, acp.Command{Name: "compact", Description: "Summarize the current session using the model", Run: func(ctx context.Context, id string) (string, error) {
@@ -100,13 +100,13 @@ func (e *Engine) acpCommands() []acp.Command {
 		{"teamwork", "Delegate a request to the Teamwork multi-agent team"},
 		{"boost", "Run a task using the Owl deepagent pipeline"},
 		{"review-agent", "Run the read-only code review subagent"},
-		{"grill-me", "Run a structured branch-by-branch requirements interview"},
+		{"grill-me", "Run a structured requirements interview in related rounds"},
 		{"learn", "Distill reusable rules or skills from recent turns"},
 		{"goal", "Run in persistent goal mode until <!-- GOAL_COMPLETE -->"},
 	} {
 		cmdName := "/" + item.name
 		commands = append(commands, acp.Command{Name: item.name, Description: item.desc, Run: func(ctx context.Context, id string) (string, error) {
-			return e.Run(ctx, id, cmdName, nil)
+			return e.acpRun(ctx, id, cmdName, nil)
 		}})
 	}
 	return commands

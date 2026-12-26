@@ -83,8 +83,13 @@ func (e *editor) complete(line string) []string {
 		}
 		return found
 	}
+	marker := "@"
 	start := strings.LastIndex(line, "@")
-	if start < 0 || start > 0 && line[start-1] != ' ' {
+	if strings.HasPrefix(line, "/add-dir ") {
+		marker = " "
+		start = len("/add-dir")
+	}
+	if start < 0 || marker == "@" && start > 0 && line[start-1] != ' ' {
 		return nil
 	}
 	prefix := strings.TrimPrefix(line[start+1:], "\"")
@@ -105,11 +110,14 @@ func (e *editor) complete(line string) []string {
 	}
 	entries, _ := os.ReadDir(root)
 	for _, item := range entries {
+		if marker == " " && !item.IsDir() {
+			continue
+		}
 		if !strings.HasPrefix(strings.ToLower(item.Name()), strings.ToLower(base)) || strings.ContainsAny(item.Name(), "\n\r\x1b\"") {
 			continue
 		}
 		p := filepath.ToSlash(dir + item.Name())
-		if _, err := security.Resolve(roots, p, false); err != nil {
+		if _, err := security.Resolve(roots, security.ExpandHome(p), false); err != nil {
 			continue
 		}
 		if item.IsDir() {
@@ -118,7 +126,7 @@ func (e *editor) complete(line string) []string {
 		if strings.Contains(p, " ") {
 			p = "\"" + p + "\""
 		}
-		found = append(found, line[:start]+"@"+p)
+		found = append(found, line[:start]+marker+p)
 		if len(found) >= 50 {
 			break
 		}
@@ -248,6 +256,12 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 				}
 			}
 			switch seq {
+			case "127;2u", "8;2u":
+				matches = nil
+				if len(buf) > 0 {
+					buf = buf[:len(buf)-1]
+					redraw()
+				}
 			case "200~":
 				// Treat pasted control sequences as data, never as editor commands.
 				var b bytes.Buffer

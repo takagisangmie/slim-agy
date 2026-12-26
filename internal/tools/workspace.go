@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
@@ -28,6 +30,16 @@ func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
 			if gitCommand("rev-parse", "--verify", "--quiet", "HEAD^{commit}").Run() == nil {
 				if b, e := gitCommand("worktree", "add", "-b", branch, dest, "HEAD").CombinedOutput(); e != nil {
 					return fmt.Errorf("git worktree %w %s", e, b)
+				}
+				for _, args := range [][]string{{"diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD", "--"}, {"ls-files", "--others", "--exclude-standard", "-z", "--"}} {
+					names, err := gitCommand(args...).Output()
+					if err == nil {
+						err = copyLocalChanges(ctx, root, dest, names)
+					}
+					if err != nil {
+						cleanupWorkspace(root, dest, branch)
+						return fmt.Errorf("copy workspace changes: %w", err)
+					}
 				}
 				return nil
 			}
@@ -72,6 +84,9 @@ func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
 		}
 		target := filepath.Join(tmp, rel)
 		if d.IsDir() {
+			if _, err := os.Lstat(filepath.Join(path, ".git")); !os.IsNotExist(err) {
+				return fs.SkipDir
+			}
 			return os.Mkdir(target, 0700)
 		}
 		info, err := d.Info()
@@ -101,4 +116,125 @@ func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
 		return e
 	}
 	return os.Rename(tmp, dest)
+}
+
+// Apply the working tree view on top of HEAD. Use NUL-separated Git paths
+// and root-relative I/O to avoid dereferencing untracked links or gitlinks.
+func copyLocalChanges(ctx context.Context, root, dest string, names []byte) error {
+	src, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	for name := range bytes.SplitSeq(names, []byte{0}) {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		rel := filepath.FromSlash(string(name))
+		if rel == "" || !filepath.IsLocal(rel) || strings.HasSuffix(string(name), "/") {
+			continue
+		}
+		skip := false
+		for p := rel; p != "."; p = filepath.Dir(p) {
+			if strings.EqualFold(filepath.Base(p), ".git") || strings.EqualFold(filepath.Base(p), ".agy-clone") {
+				skip = true
+				break
+			}
+			if p != rel {
+				if _, e := src.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(e) {
+					skip = true
+					break
+				}
+				if st, e := src.Lstat(p); e == nil && !st.IsDir() {
+					skip = true
+					break
+				}
+			}
+		}
+		if skip {
+			continue
+		}
+		st, err := src.Lstat(rel)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if st != nil && !st.Mode().IsRegular() && st.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if old, e := dst.Lstat(rel); e == nil && !old.IsDir() {
+			if err := dst.Remove(rel); err != nil {
+				return err
+			}
+		}
+		if st == nil {
+			continue
+		}
+		if err = dst.MkdirAll(filepath.Dir(rel), 0700); err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			target, e := src.Readlink(rel)
+			if e != nil {
+				return e
+			}
+			if filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(filepath.Dir(rel), target)) {
+				continue
+			}
+			if err = dst.Symlink(target, rel); err != nil {
+				return err
+			}
+			continue
+		}
+		in, e := src.Open(rel)
+		if e != nil {
+			return e
+		}
+		out, e := dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, st.Mode().Perm())
+		if e != nil {
+			in.Close()
+			return e
+		}
+		_, e = io.Copy(out, in)
+		in.Close()
+		closeErr := out.Close()
+		if e != nil {
+			return e
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+// Only discard a freshly allocated workspace that failed before the worker
+// recorded its first turn. Keep failed work after execution for inspection.
+func cleanupWorkspace(root, dest, branch string) {
+	if filepath.Base(filepath.Dir(dest)) != "worktrees" || branch != "agy-"+filepath.Base(dest) {
+		return
+	}
+	if st, e := os.Lstat(filepath.Join(dest, ".git")); e == nil && st.Mode().IsRegular() {
+		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		git := func(args ...string) error {
+			cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.hooksPath=" + os.DevNull}, args...)...)
+			for _, kv := range CommandEnv() {
+				if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+					cmd.Env = append(cmd.Env, kv)
+				}
+			}
+			cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+			return cmd.Run()
+		}
+		if git("worktree", "remove", "--force", dest) == nil {
+			_ = git("branch", "-d", branch)
+		}
+		return
+	}
+	_ = os.RemoveAll(dest)
 }

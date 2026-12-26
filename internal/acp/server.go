@@ -7,9 +7,14 @@ import (
 	"agy/internal/version"
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +26,17 @@ type Command struct {
 	Description string                                        `json:"description"`
 	Run         func(context.Context, string) (string, error) `json:"-"`
 }
+
+type imageKey struct{}
+
+func Images(ctx context.Context) []provider.Block {
+	images, _ := ctx.Value(imageKey{}).([]provider.Block)
+	return images
+}
+
+type cwdKey struct{}
+
+func Cwd(ctx context.Context) string { dir, _ := ctx.Value(cwdKey{}).(string); return dir }
 
 type progressKey struct{}
 type progress struct {
@@ -86,6 +102,7 @@ type request struct {
 	Method  string          `json:"method"`
 	Params  struct {
 		SessionID string          `json:"sessionId"`
+		Cwd       string          `json:"cwd"`
 		Prompt    json.RawMessage `json:"prompt"`
 	} `json:"params"`
 }
@@ -119,6 +136,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(nil, 16<<20)
 	known := map[string]bool{}
+	dirs := map[string]string{}
 	var activeMu sync.Mutex
 	active := map[string]context.CancelFunc{}
 	pending := map[string]chan request{}
@@ -159,13 +177,36 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			continue
 		}
 		id := q.Params.SessionID
+		dir := dirs[id]
+		if q.Method == "session/new" || q.Method == "session/load" || q.Method == "session/resume" || q.Method == "session/fork" {
+			if q.Params.Cwd != "" {
+				root, err := security.PhysicalPath(q.Params.Cwd)
+				if err != nil || !filepath.IsAbs(q.Params.Cwd) || !filepath.IsAbs(root) {
+					fail(q.ID, -32602, "cwd must be an existing absolute directory")
+					continue
+				}
+				if st, err := os.Stat(root); err != nil || !st.IsDir() {
+					fail(q.ID, -32602, "invalid cwd")
+					continue
+				}
+				dir = root
+			}
+			activeMu.Lock()
+			busy := active[id] != nil
+			activeMu.Unlock()
+			if busy {
+				fail(q.ID, -32000, "session is busy")
+				continue
+			}
+		}
 		switch q.Method {
 		case "initialize":
-			ok(q.ID, obj{"_meta": obj{"commands": catalog, "tools": s.Tools}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "promptCapabilities": obj{"image": false}, "mcpCapabilities": obj{"http": false, "sse": false}, "_meta": obj{"toolCalls": true, "usage": true}, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
+			ok(q.ID, obj{"_meta": obj{"commands": catalog, "tools": s.Tools}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "promptCapabilities": obj{"image": true}, "mcpCapabilities": obj{"http": false, "sse": false}, "_meta": obj{"toolCalls": true, "usage": true}, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
 		case "initialized", "notifications/initialized":
 		case "session/new":
 			id = cascade.ID()
 			known[id] = true
+			dirs[id] = dir
 			ok(q.ID, obj{"sessionId": id})
 			announce(id)
 		case "session/load", "session/resume", "session/fork":
@@ -182,6 +223,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				}
 			}
 			known[id] = true
+			dirs[id] = dir
 			ok(q.ID, obj{"sessionId": id})
 			announce(id)
 		case "shutdown", "exit":
@@ -197,6 +239,7 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			stopSession(id)
 			if q.Method == "session/close" {
 				delete(known, id)
+				delete(dirs, id)
 			}
 			ok(q.ID, obj{})
 		case "session/prompt":
@@ -204,15 +247,28 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				fail(q.ID, -32602, "unknown session")
 				continue
 			}
+			var images []provider.Block
 			var prompt string
 			if json.Unmarshal(q.Params.Prompt, &prompt) != nil {
-				var parts []struct{ Text string }
+				var parts []struct{ Type, Text, MimeType, Data string }
 				if json.Unmarshal(q.Params.Prompt, &parts) == nil {
 					var b strings.Builder
 					for _, p := range parts {
+						if p.Type == "image" {
+							data, err := base64.StdEncoding.DecodeString(p.Data)
+							if err != nil || len(data) > 5<<20 || !slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp"}, p.MimeType) || http.DetectContentType(data) != p.MimeType {
+								images = nil
+								b.Reset()
+								break
+							}
+							images = append(images, provider.Block{Type: "image", Source: &provider.ImageSource{Type: "base64", MediaType: p.MimeType, Data: p.Data}})
+						}
 						b.WriteString(p.Text)
 					}
 					prompt = b.String()
+					if prompt == "" && len(images) > 0 {
+						prompt = "(attached media)"
+					}
 				}
 			}
 			if prompt == "" {
@@ -227,7 +283,10 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				fail(q.ID, -32000, "session is busy")
 				continue
 			}
-			turn, cancel := context.WithCancel(ctx)
+			turn, cancel := context.WithCancel(context.WithValue(ctx, cwdKey{}, dir))
+			if len(images) > 0 {
+				turn = context.WithValue(turn, imageKey{}, images)
+			}
 			active[id] = cancel
 			activeMu.Unlock()
 			wg.Go(func() {
@@ -265,6 +324,9 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 				}
 				p := &progress{tool: func(callID, name, status, text string) {
 					update := obj{"sessionUpdate": "tool_call", "toolCallId": callID, "status": status, "title": name, "kind": toolKind(name)}
+					if status == "in_progress" && json.Valid([]byte(text)) {
+						update["rawInput"] = json.RawMessage(text)
+					}
 					if status != "in_progress" {
 						update["sessionUpdate"] = "tool_call_update"
 						update["content"] = []any{obj{"type": "content", "content": obj{"type": "text", "text": text}}}

@@ -60,7 +60,22 @@ func (e *Engine) acpRun(ctx context.Context, id, prompt string, emit func(string
 	if err != nil {
 		return "", err
 	}
-	local := &Engine{Options: e.Options, Admin: e.Admin, Config: e.Config, Manager: e.Manager, Client: e.Client, Roots: e.Roots, State: e.State, Profile: e.Profile, Log: e.Log}
+	roots := slices.Clone(e.Roots)
+	if dir := acp.Cwd(ctx); dir != "" {
+		roots[0] = dir
+	}
+	r := e.runtime(id)
+	if r.Roots[0] != roots[0] {
+		r.CancelTasks()
+		r.CloseMCP()
+		e.mu.Lock()
+		delete(e.sessions, id)
+		delete(e.headers, id)
+		e.mu.Unlock()
+		r = e.runtime(id)
+		r.Roots = roots
+	}
+	local := &Engine{Options: e.Options, Admin: e.Admin, Config: e.Config, Manager: e.Manager, Client: e.Client, Roots: roots, State: e.State, Profile: e.Profile, Log: e.Log}
 	local.Ask = acp.Ask(ctx)
 	if err = local.setup(); err != nil {
 		return "", err
@@ -68,5 +83,5 @@ func (e *Engine) acpRun(ctx context.Context, id, prompt string, emit func(string
 	if err = local.resumeState(id, steps, io.Discard); err != nil {
 		return "", err
 	}
-	return local.turn(ctx, e.runtime(id), "", prompt, emit)
+	return local.turn(ctx, r, "", prompt, emit)
 }

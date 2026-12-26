@@ -1,6 +1,7 @@
 package cascade
 
 import (
+	"agy/internal/configfile"
 	"agy/internal/security"
 	"bytes"
 	"compress/gzip"
@@ -23,8 +24,9 @@ type Step struct {
 	Time    time.Time       `json:"time"`
 }
 type Store struct {
-	Root string
-	mu   sync.Mutex
+	Root     string
+	mu       sync.Mutex
+	listings map[string]listing
 }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -65,7 +67,7 @@ func AtomicMode(path string, b []byte, mode os.FileMode) error {
 	return os.Rename(f.Name(), path)
 }
 func read(path string) ([]byte, error) {
-	b, e := os.ReadFile(path)
+	b, e := configfile.Read(path)
 	if os.IsNotExist(e) {
 		return nil, nil
 	}
@@ -326,6 +328,43 @@ func (s *Store) Size(id string) (int64, time.Time, error) {
 	}
 	return total, updated, nil
 }
+
+// Cache only listing metadata. A resumed conversation always reloads its
+// complete history and permissions. Recheck both files for other writers.
+type listing struct {
+	files   [2]os.FileInfo
+	last    time.Time
+	present bool
+}
+
+func (s *Store) listing(id string) (listing, error) {
+	dir := filepath.Join(s.Root, id)
+	old, unchanged := s.listings[id]
+	var next listing
+	for i, name := range []string{"snapshot.json", "wal.jsonl"} {
+		fi, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil && !os.IsNotExist(err) {
+			return listing{}, err
+		}
+		prior := old.files[i]
+		if fi != nil && !fi.Mode().IsRegular() {
+			return listing{}, errors.New("expected regular conversation file")
+		}
+		if (fi == nil) != (prior == nil) || fi != nil && (!fi.ModTime().Equal(prior.ModTime()) || fi.Size() != prior.Size() || !os.SameFile(fi, prior)) {
+			unchanged = false
+		}
+		next.files[i] = fi
+	}
+	if unchanged {
+		return old, nil
+	}
+	steps, err := load(dir)
+	if err == nil && len(steps) > 0 {
+		next.present = true
+		next.last = steps[len(steps)-1].Time
+	}
+	return next, err
+}
 func (s *Store) List() ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -338,18 +377,21 @@ func (s *Store) List() ([]string, error) {
 	}
 	var ids []string
 	dates := map[string]time.Time{}
+	next := make(map[string]listing, len(es))
 	for _, ent := range es {
 		if ent.IsDir() && ValidID(ent.Name()) {
-			st, e := load(filepath.Join(s.Root, ent.Name()))
+			item, e := s.listing(ent.Name())
 			if e != nil {
 				return nil, e
 			}
-			if len(st) > 0 {
+			next[ent.Name()] = item
+			if item.present {
 				ids = append(ids, ent.Name())
-				dates[ent.Name()] = st[len(st)-1].Time
+				dates[ent.Name()] = item.last
 			}
 		}
 	}
+	s.listings = next
 	sort.SliceStable(ids, func(i, j int) bool { return dates[ids[i]].After(dates[ids[j]]) })
 	return ids, nil
 }

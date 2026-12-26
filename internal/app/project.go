@@ -1,15 +1,19 @@
 package app
 
 import (
+	"agy/internal/cascade"
 	"agy/internal/security"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"time"
 )
 
 // Resolve the existing ancestor even when a profile or cache is not yet created.
@@ -107,5 +111,55 @@ func scopeProject(state, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return path, os.MkdirAll(path, 0700)
+	if err = os.MkdirAll(path, 0700); err != nil {
+		return "", err
+	}
+	if err = cascade.Atomic(filepath.Join(path, "project-name"), []byte(safeField(name))); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// Only local, explicitly named scopes have a project-name file.
+func (e *Engine) listProjects(out io.Writer) error {
+	fmt.Fprintln(out, "Current project", safeField(first(e.Project, "default")), safeField(e.Roots[0]))
+	scopes, err := security.Resolve([]string{e.profile()}, "scopes", false)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(scopes)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	type item struct {
+		name string
+		at   time.Time
+	}
+	var recent []item
+	for _, entry := range entries {
+		if !entry.IsDir() || len(entry.Name()) != 32 {
+			continue
+		}
+		path, err := security.Resolve([]string{scopes}, filepath.Join(entry.Name(), "project-name"), false)
+		if err != nil {
+			continue
+		}
+		st, err := os.Lstat(path)
+		if err != nil || !st.Mode().IsRegular() || st.Size() > 1024 {
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || len(b) == 0 || string(b) == safeField(e.Project) {
+			continue
+		}
+		recent = append(recent, item{safeField(string(b)), st.ModTime()})
+	}
+	sort.SliceStable(recent, func(i, j int) bool { return recent[i].at.After(recent[j].at) })
+	for _, p := range recent[:min(len(recent), 10)] {
+		fmt.Fprintln(out, p.name)
+	}
+	return nil
 }

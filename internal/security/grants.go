@@ -97,7 +97,9 @@ func ValidateGrant(g Grant, request Resource) error {
 		return nil
 	}
 	target := strings.TrimSpace(g.Target)
-	if target == "" || strings.IndexFunc(target, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
+	if target == "" || strings.IndexFunc(target, func(r rune) bool {
+		return (unicode.IsControl(r) && !(commandAction(g.Action) && !request.RequireExactMatch && strings.ContainsRune("\r\n\t", r))) || unicode.Is(unicode.Cf, r)
+	}) >= 0 {
 		return errors.New("empty or unsafe approval target")
 	}
 	if commandAction(g.Action) {

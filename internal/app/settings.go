@@ -2,6 +2,7 @@ package app
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/configfile"
 	"agy/internal/hooks"
 	"agy/internal/security"
 	"agy/internal/tools"
@@ -24,7 +25,7 @@ func readRegular(path string) ([]byte, error) {
 	if !st.Mode().IsRegular() {
 		return nil, errors.New("expected regular configuration file")
 	}
-	return os.ReadFile(path)
+	return configfile.Read(path)
 }
 
 func (e *Engine) settingsPath() string { return filepath.Join(e.State, "settings.json") }
@@ -86,11 +87,11 @@ func (e *Engine) saveSetting(key string, value any) error {
 			return errors.New("settings target is not a regular file")
 		}
 		mode = st.Mode().Perm()
-		b, err := os.ReadFile(path)
+		b, err := configfile.Read(path)
 		if err != nil {
 			return err
 		}
-		if err = json.Unmarshal(b, &fields); err != nil || fields == nil {
+		if err = configfile.Decode(b, &fields); err != nil || fields == nil {
 			return errors.New("invalid settings.json")
 		}
 	}
@@ -154,7 +155,18 @@ func (e *Engine) statusLine(ctx context.Context, id string) (string, error) {
 	defer cancel()
 	r := tools.New(e.Manager, id, e.State, e.Roots)
 	r.Record = nil
-	raw, _ := json.Marshal(tools.Args{CommandLine: line, Sync: true, Input: "{}\n"})
+	info := object{"session_id": id, "cwd": e.Roots[0], "model": e.Model, "mode": e.Mode, "sandbox": e.Sandbox || e.Mode == "auto", "vcs": object{"branch": branch(e.Roots[0])}}
+	if cascade.ValidID(id) {
+		for _, file := range []string{"wal.jsonl", "snapshot.json"} {
+			p := filepath.Join(e.Manager.Store.Root, id, file)
+			if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
+				info["transcript_path"] = p
+				break
+			}
+		}
+	}
+	input, _ := json.Marshal(info)
+	raw, _ := json.Marshal(tools.Args{CommandLine: line, Sync: true, Input: string(input) + "\n"})
 	v, err := r.Execute(run, "run_command", raw)
 	if err != nil {
 		return "", err

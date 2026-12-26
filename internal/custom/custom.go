@@ -180,10 +180,10 @@ Keep shared contracts in workspace scratch/artifacts (SPEC.md, PEERS.md, GATE_RE
 			Hidden:              true,
 		},
 		{
-			Name:        "teamwork_interviewer",
-			Description: "Conducts concise branch-by-branch task clarification interviews.",
+			Name:         "teamwork_interviewer",
+			Description:  "Conducts concise branch-by-branch task clarification interviews.",
 			SystemPrompt: `You are teamwork_interviewer. Inspect the workspace read-only first to avoid asking questions the codebase already answers. Use ask_question to resolve genuine ambiguities, edge cases, and success criteria one step at a time with recommended answers. Return a crisp approved task specification.`,
-			Hidden:      true,
+			Hidden:       true,
 		},
 		{
 			Name:           "teamwork_explorer",
@@ -514,7 +514,7 @@ func SystemSlashCommands() []SlashItem {
 		{Name: "boost", Description: "Run a task using the deepagent (Owl DeepCoder/DeepInvestigator) pipeline"},
 		{Name: "deepagent", Description: "Alias for /boost (Owl DeepCoder/DeepInvestigator)"},
 		{Name: "review-agent", Description: "Invoke the read-only code review subagent"},
-		{Name: "grill-me", Description: "Interview branch-by-branch about requirements and design decisions via ask_question"},
+		{Name: "grill-me", Description: "Interview in related rounds via ask_question with a recommendation for each decision"},
 		{Name: "learn", Description: "Distill reusable lessons from recent turns into rules or skills"},
 		{Name: "goal", Description: "Run in persistent goal mode until <!-- GOAL_COMPLETE --> or <!-- GOAL_CANCELLED -->"},
 		{Name: "btw", Description: "Ask a side question against current context without mutating conversation history"},
@@ -589,10 +589,10 @@ User request: %s`, arg)
 		return Expanded{Prompt: prompt, MatchedCommand: cmdLower}, true
 	case "/grill-me":
 		prompt := `<GRILL_ME>
-The user has requested that you interview them about every aspect of their task until you've reached a shared understanding. Walk down each branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your recommended answer.
+The user has requested that you interview them about every aspect of their task until you've reached a shared understanding. Group related questions into short rounds, resolving dependent decisions in later rounds. For each question, provide your recommended answer.
 
 Guidelines:
-- Ask the questions one at a time.
+- Use ask_question for each round, marking a recommended answer for each question.
 - If a question can be answered by exploring the codebase, explore the codebase instead.
 - Use the ask_question tool (load group "ask_question" if needed) for asking questions to the user.
 </GRILL_ME>`

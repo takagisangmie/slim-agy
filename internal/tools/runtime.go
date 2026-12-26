@@ -21,6 +21,8 @@ import (
 )
 
 type Args struct {
+	SpreadsheetOptions              SheetOptions
+	IncludeLineNumbers              bool
 	Includes, Excludes              []string
 	Context, ContextLines, MaxDepth int
 	OutputMode, Pattern             string
@@ -210,7 +212,7 @@ func sorted(reg Registry) []string {
 
 var specs = map[string]string{
 	"load_tools":            "groups!:a|Enable groups for this session: search, artifacts, plan, subagent (branch workspaces), swarm, mcp, web, ask_question, memory, remote, extras (schedule, transcript, review), all.",
-	"read_file":             "Path! StartLine:i EndLine:i ByteOffset:i|Read text lines or a PNG/JPEG/GIF/WebP image. Resume text with ByteOffset.",
+	"read_file":             "Path! StartLine:i EndLine:i ByteOffset:i IncludeLineNumbers:b SpreadsheetOptions:o|Read text, images, Office or OpenDocument. XLSX accepts Sheet and Range (A1:C20).",
 	"write_file":            "Path! Content! Overwrite:b Append:b ArtifactMetadata:o|Create a file. Select Overwrite or Append for existing files. Metadata supports Summary, UserFacing and RequestFeedback.",
 	"edit_file":             "Path! Target Replacement AllowMultiple:b Edits:h ArtifactMetadata:o|Replace exact original text atomically. Use Edits for multiple disjoint changes.",
 	"list_directory":        "Path!|List names in a directory.",
@@ -349,6 +351,11 @@ func (r *Runtime) execute(ctx context.Context, name string, v json.RawMessage) (
 	sensitive := (name == "read_file" || name == "computer_sandbox_read") && sensitivity.IsSensitive(a.Path)
 	if sensitive && r.Record != nil {
 		if err := r.Record("sensitive_access", map[string]string{"path": security.Redact(a.Path), "action": "read_attempt"}); err != nil {
+			return Result{}, err
+		}
+	}
+	if name == "edit_file" {
+		if err := checkReplacements(v, a); err != nil {
 			return Result{}, err
 		}
 	}

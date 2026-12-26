@@ -368,7 +368,7 @@ func (r *Runtime) UnifiedDiff(record json.RawMessage) string {
 		if len(b) == 0 {
 			return nil
 		}
-		lines := strings.SplitAfter(string(b), "\n")
+		lines := strings.SplitAfter(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
 		if lines[len(lines)-1] == "" {
 			lines = lines[:len(lines)-1]
 		}

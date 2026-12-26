@@ -54,7 +54,7 @@ func (r *Runtime) callMCP(ctx context.Context, server, method string, params map
 	}
 	r.clients.mu.Unlock()
 	r.Gate.ObserveExternal()
-	b, err := c.Call(ctx, cfg, r.Roots[0], CommandEnv(), method, params)
+	b, err := c.Call(mcp.WithAsk(ctx, r.Ask), cfg, r.Roots[0], CommandEnv(), method, params)
 	if err != nil {
 		return Result{}, err
 	}

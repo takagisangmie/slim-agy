@@ -3,6 +3,7 @@ package app
 import (
 	"agy/internal/acp"
 	"agy/internal/cascade"
+	"agy/internal/configfile"
 	"agy/internal/harness"
 	"agy/internal/plugins"
 	"agy/internal/provider"
@@ -25,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -42,6 +44,18 @@ type Options struct {
 	Dirs                                                                              []string
 }
 
+func settingsJSON(s string) (string, error) {
+	if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(s, "\ufeff")), "{") {
+		return s, nil
+	}
+	path := security.ExpandHome(s)
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", errors.New("expected settings JSON or readable file")
+	}
+	b, err := configfile.Read(path)
+	return string(b), err
+}
 func getJSON(s string) (string, error) {
 	if json.Valid([]byte(s)) {
 		return s, nil
@@ -116,6 +130,7 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	for _, k := range []string{"log-file", "cli_log_file"} {
 		fs.StringVar(&o.LogFile, k, "", "write redacted diagnostics")
 	}
+	fs.Bool("no-server", true, "run in-process without a shared server (always enabled)")
 	fs.BoolVar(&o.Stdio, "stdio", true, "use stdio JSON-RPC transport for ACP")
 	for _, k := range []string{"disable-telemetry", "disable_telemetry"} {
 		fs.BoolVar(&o.DisableTelemetry, k, true, "telemetry is always disabled")
@@ -141,6 +156,10 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 			continue
 		}
 		key, value, eq := strings.Cut(strings.TrimLeft(s, "-"), "=")
+		if key == "version" && len(rest) > 0 {
+			rest = append(rest, s)
+			continue
+		}
 		if len(rest) > 0 && (rest[0] == "plugin" || rest[0] == "plugins") && slices.Contains([]string{"json", "strict", "name", "y", "yes", "force"}, key) {
 			rest = append(rest, s)
 			if !eq && key == "name" && i+1 < len(args) {
@@ -195,6 +214,9 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 			o.ModelSet = true
 		}
 	})
+	if o.Version && o.Print && !o.Help {
+		return o, nil, errors.New("--version cannot be combined with --print")
+	}
 	if o.NewProject && o.Project != "" {
 		return o, nil, errors.New("--new-project and --project are mutually exclusive")
 	}
@@ -213,12 +235,16 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 }
 
 type emittedError struct{ error }
+type usageError struct{ error }
 
 func Main(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) int {
 	defer consoleUTF8(in, out, stderr)()
 	if e := run(ctx, args, in, out, stderr); e != nil {
 		if _, ok := e.(emittedError); !ok {
 			fmt.Fprintln(stderr, security.Redact(e.Error()))
+		}
+		if _, bad := e.(usageError); bad {
+			return 2
 		}
 		return 1
 	}
@@ -227,7 +253,7 @@ func Main(ctx context.Context, args []string, in io.Reader, out, stderr io.Write
 func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer) error {
 	o, rest, err := parse(args, out)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
 	if o.Help {
 		return nil
@@ -338,13 +364,21 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return err
 	}
 	if o.Settings != "" {
-		raw, err := getJSON(o.Settings)
+		raw, err := settingsJSON(o.Settings)
 		if err != nil {
 			return err
 		}
 		if err = decodeSettings([]byte(raw), &e.Config); err != nil {
 			return err
 		}
+	}
+	modelEnv := "ANTHROPIC_MODEL"
+	if auth.Provider != "anthropic" {
+		modelEnv = "OPENAI_MODEL"
+	}
+	if !o.ModelSet && os.Getenv(modelEnv) == "" && strings.TrimSpace(e.Config.Model) != "" {
+		e.Model = strings.TrimSpace(e.Config.Model)
+		e.Auth.Model = e.Model
 	}
 	if e.Config.Window < 0 {
 		return errors.New("context window must be positive")
@@ -364,6 +398,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	e.Config.MaxOutputTokens, err = provider.ResolveMaxTokens(o.MaxTokens, e.Config.MaxOutputTokens)
 	if err != nil {
 		return err
+	}
+	if !admin.feature("dangerouslySkipPermissions") || !admin.feature("skipPermissions") {
+		e.Skip = false
 	}
 	if !admin.feature("hooks") {
 		e.Config.Hooks = nil
@@ -534,8 +571,9 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return e.repl(ctx, id, in, out, strings.Join(rest, " "))
 	}
 	if o.Print || len(rest) > 0 || o.Input == "stream-json" {
+		defer e.leaveSession(id)
 		enc := json.NewEncoder(out)
-		one := func(prompt string) error {
+		one := func(prompt string) (turnErr error) {
 			if strings.TrimSpace(prompt) == "" {
 				return errors.New("missing prompt")
 			}
@@ -547,6 +585,12 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 				var stop context.CancelFunc
 				turn, stop = context.WithTimeout(ctx, o.Timeout)
 				defer stop()
+				// A canceled child execution can mask the parent print deadline.
+				defer func() {
+					if turnErr != nil && errors.Is(turn.Err(), context.DeadlineExceeded) {
+						turnErr = context.DeadlineExceeded
+					}
+				}()
 			}
 			if !o.DisableSlash && isReadOnlyPrintSlash(prompt) {
 				var buf bytes.Buffer
@@ -616,7 +660,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 					err = one(prompt)
 				}
 				if err != nil {
-					if e := enc.Encode(object{"type": "error", "error": security.Redact(err.Error()), "session_id": id}); e != nil {
+					if e := enc.Encode(printFailure(id, err)); e != nil {
 						return e
 					}
 				}
@@ -632,8 +676,8 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			prompt = string(b)
 		}
 		err := one(prompt)
-		if err != nil && o.Output == "stream-json" {
-			if encErr := enc.Encode(object{"type": "error", "error": security.Redact(err.Error()), "session_id": id}); encErr != nil {
+		if err != nil && (o.Output == "stream-json" || o.Output == "json") {
+			if encErr := enc.Encode(printFailure(id, err)); encErr != nil {
 				return encErr
 			}
 			return emittedError{err}
@@ -641,6 +685,13 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return err
 	}
 	return e.repl(ctx, id, in, out, "")
+}
+func printFailure(id string, err error) object {
+	msg := security.Redact(err.Error())
+	if errors.Is(err, context.DeadlineExceeded) {
+		msg = "Print request timed out. Retry or increase --print-timeout"
+	}
+	return object{"type": "error", "error": msg, "retryable": provider.Retryable(err), "session_id": id}
 }
 func textSteps(out io.Writer) func(string, string) {
 	return func(kind, s string) {
@@ -765,7 +816,10 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		fmt.Fprint(out, "\x1b[?2004h")
 		defer fmt.Fprint(out, "\x1b[?2004l")
 	}
+	var dialogMu sync.Mutex
 	e.Ask = func(msg string) (string, error) {
+		dialogMu.Lock()
+		defer dialogMu.Unlock()
 		if e.input != nil {
 			defer e.input.pause()()
 		}
@@ -801,12 +855,6 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		}
 		return line, nil
 	}
-	if strings.TrimSpace(initial) != "" {
-		err := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, initial, out) })
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return err
-		}
-	}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -823,7 +871,9 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		}
 		var line string
 		var err error
-		if e.input != nil && e.input.next != "" {
+		if strings.TrimSpace(initial) != "" {
+			line, initial = initial, ""
+		} else if e.input != nil && e.input.next != "" {
 			line, e.input.next = e.input.next, ""
 		} else if tty && e.Output == "text" {
 			if restore, ok := inputMode(input); ok {
@@ -886,7 +936,11 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 			}
 			continue
 		}
+		priorID := id
 		if handled, localErr := e.local(ctx, &id, cmd, strings.TrimSpace(arg), out); handled {
+			if priorID != id {
+				ed.history = nil
+			}
 			if localErr != nil {
 				fmt.Fprintln(out, security.Redact(localErr.Error()))
 			}
@@ -930,7 +984,7 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		case "/config", "/settings":
 			current := e.Auth
 			current.Model = e.Model
-			if err = current.status(out); err != nil {
+			if err = current.status(out, e.Sandbox || e.Mode == "auto"); err != nil {
 				return err
 			}
 		case "/logout":
@@ -1055,7 +1109,7 @@ func printTurnError(out io.Writer, err error) {
 }
 
 func versionLine() string {
-	return version.Version + " fixes Unicode clipboard copies on Windows, including CP936. Sends a stable x-session-id on all three model protocols. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
+	return version.Version + " adds reviewed plugin hooks, safer edits, JSONC MCP configuration, per-session ACP directories and typed provider errors. Keeps Unicode clipboard support and stable x-session-id headers. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
 }
 
 func (e *Engine) printAgents(id string, out io.Writer) error {
@@ -1171,8 +1225,8 @@ func workspaceRoots(root string, dirs []string, stderr io.Writer) ([]string, err
 		}
 		paths[abs] = true
 		st, err := os.Stat(abs)
-		if os.IsNotExist(err) {
-			fmt.Fprintf(stderr, "warning: skipping --add-dir %q (directory does not exist)\n", security.Redact(abs))
+		if os.IsNotExist(err) || err == nil && !st.IsDir() {
+			fmt.Fprintf(stderr, "warning: skipping --add-dir %q (missing or not a directory)\n", security.Redact(abs))
 			continue
 		}
 		if err != nil || !st.IsDir() {

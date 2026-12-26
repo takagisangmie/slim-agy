@@ -1,6 +1,7 @@
 package app
 
 import (
+	"agy/internal/configfile"
 	"agy/internal/mcp"
 	"agy/internal/plugins"
 	"agy/internal/security"
@@ -29,6 +30,13 @@ func (s *servers) UnmarshalJSON(raw []byte) error {
 		if json.Unmarshal(v, &c.URL) != nil {
 			if err := json.Unmarshal(v, &c); err != nil {
 				return errors.New("invalid MCP server")
+			}
+			if c.URL == "" {
+				var extra struct {
+					HTTPURL string `json:"httpUrl"`
+				}
+				_ = json.Unmarshal(v, &extra)
+				c.URL = extra.HTTPURL
 			}
 		}
 		result[k] = c
@@ -63,19 +71,19 @@ func readServers(path string) (servers, error) {
 	if !st.Mode().IsRegular() || st.Size() > 1<<20 {
 		return nil, errors.New("expected a regular MCP file up to 1 MiB")
 	}
-	b, err := os.ReadFile(path)
+	b, err := configfile.Read(path)
 	if err != nil {
 		return nil, err
 	}
 	var outer map[string]json.RawMessage
-	if err = json.Unmarshal(b, &outer); err != nil {
+	if err = configfile.Decode(b, &outer); err != nil {
 		return nil, err
 	}
 	if items, ok := outer["mcpServers"]; ok {
 		b = items
 	}
 	var s servers
-	err = json.Unmarshal(b, &s)
+	err = configfile.Decode(b, &s)
 	return s, err
 }
 
@@ -83,6 +91,17 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 	project, err := readServers(filepath.Join(root, ".mcp.json"))
 	if err != nil {
 		return nil, err
+	}
+	for _, path := range []string{filepath.Join(root, "mcp_config.json"), filepath.Join(filepath.Dir(file), "mcp_config.json")} {
+		extra, err := readServers(path)
+		if err != nil {
+			return nil, err
+		}
+		for name, cfg := range extra {
+			if _, exists := project[name]; !exists {
+				project[name] = cfg
+			}
+		}
 	}
 	legacy, err := readServers(filepath.Join(root, ".agy-clone", "mcp.json"))
 	if err != nil {

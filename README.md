@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.6.0-slim.4`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes from upstream `1.5.32` through `1.6.0`.
+**`slim-agy` (`1.6.4-slim.1`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes through upstream `1.6.4`.
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.0-slim.4`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.4-slim.1`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
 
 ---
 
@@ -14,13 +14,13 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.6.0-slim.4`) |
+| Platform | CPU | Release Asset | Size (`v1.6.4-slim.1`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.42 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.27 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 10.01 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.81 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 9.06 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.57 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.42 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 10.17 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 9.96 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 9.25 MiB |
 
 ### macOS and Linux
 
@@ -120,7 +120,17 @@ Use `--effort low`, `medium`, `high` or `max` to set Anthropic `output_config.ef
 
 In the REPL, press Ctrl+C during generation or a running command to return to the prompt. A color terminal highlights tool titles, step status and unified changes in `/diff`. Set `NO_COLOR` for plain text. Redirected output and JSON modes disable styling. File changes retain a summary when the current file no longer matches its checkpoint or a detailed diff is unavailable.
 
-## Local projects and settings in 1.6.0
+## Local changes in 1.6.1–1.6.4
+
+The reference executable reports `1.6.4`. Its bundled changelog ends at `1.6.3`, so this list describes the behavior implemented and tested here. No separate `1.6.4` release notes were available in that build.
+
+- **Plugins and permissions.** Local Agent Plugins 1.1 can supply `hooks.json` handlers for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`. Inspect the displayed commands before running `slim-agy plugin enable NAME --yes`. Plugins marked `needs review` remain inactive until approved. Changing the hook file requires another review. `/hooks` labels plugin handlers read-only. Rewritten tool inputs go through normal permissions and appear in ACP notifications. Explicit `ask` takes precedence over saved `allow`. Commands that set launcher variables such as `HGMERGE`, `P4EDITOR` or `PYTHONUSERBASE` need exact grants.
+- **Editing and tools.** `edit_file` rejects omitted or null replacements. Use `"Replacement":""` for intentional deletion. Overwrites and edits preserve uniform line endings. `read_file` returns unnumbered text by default. Use `IncludeLineNumbers` to opt in. DOCX, PPTX, XLSX, ODT, ODP and ODS support local text extraction without executing macros or formulas. For XLSX, pass `"SpreadsheetOptions":{"Sheet":"Prices","Range":"A1:C20"}`. The limits are 64 MiB per archive and 16 MiB for extracted XML and text.
+- **Sessions and agents.** `/resume` lists sessions, `/resume ID` restores one and `/projects` lists the current scope and up to ten recent named scopes. `--no-server` selects the built-in standalone behavior. `-i` recognizes local commands. Shift+Backspace works on Kitty-compatible terminals. Titles use the opening request locally and skip greetings. `/grill-me` groups related questions with suggested answers. Compaction remembers skills to revisit. Up to 16 consecutive parallel-safe calls run together. A failed sibling skips a subsequent `swarm_wait`. Branch workers copy local changes and omit nested repositories. Failed launches clean up unused worktrees.
+- **MCP and ACP.** Settings, plugin manifests and MCP configuration accept UTF-8 BOM, comments and trailing commas. Workspace `mcp_config.json` can supplement `.mcp.json`. The MCP client supports explicit form replies, cancellation while queued and HTTP/2 keepalives. It declines URL prompts and unattended forms. ACP accepts image-only messages and honors `cwd` on load and resume. Print errors distinguish retryable timeouts from certificate failures and unavailable models.
+- **Scope.** The three direct API routes retain stable per-conversation `x-session-id` headers. Google sign-in, cloud billing, hosted marketplaces, OAuth, shared servers, remote control, proprietary panels, voice and Gemini media slicing are excluded. Local Python workflows run ordinary scripts without the hosted agent budget API. No telemetry or OTLP exporter is included.
+
+## Local projects and settings
 
 Start a named project with `slim-agy --project review`. Resume it in the same workspace with `slim-agy --project review --continue`. Use `--new-project` to generate an ID printed on stderr. Each name has its own conversations, artifacts and settings under `~/.agy-clone/projects/<workspace-hash>/scopes/<name-hash>/`. Credentials, installed plugins and saved MCP servers remain workspace-wide. Omitting both flags keeps the existing workspace history.
 
@@ -142,7 +152,7 @@ Start a named project with `slim-agy --project review`. Resume it in the same wo
 
 ## Request size and output limits
 
-Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,745 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 54.0%. Actual token counts depend on the model.
+Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,831 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 53.0%. Actual token counts depend on the model.
 
 The agent can call `load_tools` with `{"groups":["swarm","ask_question"]}`. Available groups are `search`, `artifacts`, `plan`, `subagent`, `swarm`, `mcp`, `web`, `ask_question`, `memory`, `remote`, and `extras`. The last group includes scheduling, transcript search, and review tools. Use `all` to load every available group. Branch workspaces use the existing subagent tools. Loaded groups append in a fixed order and persist when you resume the conversation. `--all-tools` advertises all available tools for the current run. Plan mode advertises only read-only planning tools. Existing permission, administrator, and adapter checks still apply.
 
@@ -178,7 +188,7 @@ The first session snapshot records the working directory, OS, shell, Git branch 
 | `!command` | Run a local command directly, honoring explicit approval rules, sandbox restrictions, and plan mode. |
 | `/rules`, `/skills`, `/mcp`, `/hooks`, `/permissions` | Inspect rule sources, skill metadata, allowed MCP servers, configured hooks, and active permission rules. |
 | `/plugin [list\|install\|uninstall\|enable\|disable\|import\|validate]` | Manage local plugins (`plugin.json`, `.claude-plugin`, `.gemini-plugin`, `gemini-extension.json`) loading skills, rules, workflows, agents, hooks, and MCP configs. |
-| `/teamwork`, `/boost`, `/review-agent`, `/grill-me`, `/learn`, `/goal` | Invoke built-in Teamwork multi-agent orchestration (supports `[skip-interview]` and `/teamwork-*`), Owl deepagent (`deepcoder`/`deepinvestigator`), read-only code review, branch-by-branch interview, skill/rule distillation, or persistent `/goal` loop (`<!-- GOAL_COMPLETE -->`). |
+| `/teamwork`, `/boost`, `/review-agent`, `/grill-me`, `/learn`, `/goal` | Invoke built-in Teamwork multi-agent orchestration (supports `[skip-interview]` and `/teamwork-*`), Owl deepagent (`deepcoder`/`deepinvestigator`), read-only code review, grouped requirements interview, skill/rule distillation, or persistent `/goal` loop (`<!-- GOAL_COMPLETE -->`). |
 | `/btw <question>`, `/copy [N\|btw]`, `/add-dir [dir]`, `/tasks`, `/memory`, `/rename`, `/thinking` | Ask side questions without mutating transcript, copy responses, manage workspace dirs, inspect background tasks or memory, rename session, or toggle thinking effort. |
 | `/steps`, `/artifacts`, `/artifacts task.md`, `/diff` | View the checklist, list or read session documents, and inspect file changes. |
 | `/usage`, `/cost`, `/context`, `/quota` | Inspect token totals, uncached input, cache reads, output, cache hit rate, and context size locally. |
@@ -261,5 +271,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.0-slim.4` tracks upstream `1.6.0`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.4-slim.1` tracks upstream `1.6.4`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

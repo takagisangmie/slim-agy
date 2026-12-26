@@ -3,6 +3,7 @@ package app
 import (
 	"agy/internal/acp"
 	"agy/internal/cascade"
+	"agy/internal/configfile"
 	"agy/internal/custom"
 	"agy/internal/harness"
 	"agy/internal/hooks"
@@ -29,7 +30,7 @@ type Settings struct {
 	StatusLine                                                                                      struct{ Type, Command string }
 	MCPServers                                                                                      servers
 	Python                                                                                          string
-	PlannerModel, PlannerEffort, SystemPrompt, Goal                                                 string
+	Model, PlannerModel, PlannerEffort, SystemPrompt, Goal                                          string
 	MaxGeneratorInvocations, MaxNestingDepth, LiveWorkerCap, Window, MaxTokenLimit, MaxOutputTokens int
 	Hooks                                                                                           map[string][]hooks.Handler
 	Permissions                                                                                     struct{ Allow, Ask, Deny, CommandDeny, CommandAllow []string }
@@ -39,7 +40,7 @@ type Settings struct {
 
 func decodeSettings(b []byte, cfg *Settings) error {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
+	if err := configfile.Decode(b, &fields); err != nil {
 		return err
 	}
 	if fields == nil {
@@ -217,10 +218,23 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		return nil
 	}
 	fallback := security.Ask
-	if direct && name == "run_command" && !manual {
+	if !manual && (e.Skip || direct && name == "run_command") {
 		fallback = security.Allow
 	}
 	decision := e.Grants.DecideWithFallback(res, fallback)
+	mcpGrant := ""
+	if name == "call_mcp_tool" && a.Server != "" && a.Tool != "" {
+		target := a.Server + "/" + a.Tool
+		mcpGrant = "mcp(" + target + ")"
+		// Combine both names. An explicit deny or ask on either wins.
+		alias := security.Resource{Action: "mcp", Target: target}
+		switch {
+		case e.Grants.DecideWithFallback(res, security.Allow) != security.Allow:
+			decision = min(decision, e.Grants.DecideWithFallback(alias, security.Allow))
+		default:
+			decision = e.Grants.DecideWithFallback(alias, decision)
+		}
+	}
 	if strings.HasPrefix(res.Target, "stdio:") && a.Server != "" {
 		cfg := e.Config.MCPServers[a.Server]
 		if cfg.Command == "" {
@@ -240,7 +254,7 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 	if decision == security.Deny {
 		return errors.New("policy denied " + name)
 	}
-	if !manual && (decision == security.Allow || e.Skip) {
+	if !manual && decision == security.Allow {
 		return nil
 	}
 	msg := fmt.Sprintf("Allow %s %s?", res.Action, security.Redact(res.Target))
@@ -256,6 +270,9 @@ func (e *Engine) authorizeAction(plan *harness.PlanExecute, name string, a tools
 		return nil
 	}
 	if e.Ask == nil {
+		if mcpGrant != "" {
+			msg += " To allow this tool use " + mcpGrant
+		}
 		return errors.New("approval required. " + msg)
 	}
 	return e.reviewRequest(name, a, msg, manual, res, persist)
@@ -540,8 +557,12 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		return "", err
 	}
 	defer release()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	defer func() {
 		if ctx.Err() != nil {
+			r.CancelTasks()
 			r.CloseMCP()
 		}
 	}()
@@ -646,8 +667,13 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		return "", err
 	}
 	var images []provider.Block
+	if parentID == "" && len(acp.Images(parent)) > 0 {
+		images = acp.Images(parent)
+	}
 	if parentID == "" && strings.Contains(prompt, "@") {
-		prompt, images, err = expandReferences(ctx, r, prompt)
+		var refs []provider.Block
+		prompt, refs, err = expandReferences(ctx, r, prompt)
+		images = append(images, refs...)
 		if err != nil {
 			return "", err
 		}
@@ -691,6 +717,13 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 			return "", ctx.Err()
 		} else if e.Log != nil {
 			e.Log("summary failed, using bounded history")
+		}
+	}
+	if len(history) == 0 && parentID == "" && e.Ask != nil && e.sessionTitle(id) == "" {
+		if title := localTitle(prompt); title != "" {
+			if err = r.Record("title", title); err != nil {
+				return "", err
+			}
 		}
 	}
 	if err = r.Record("user", prompt); err != nil {
@@ -739,7 +772,11 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 	}
 	machine.Emit = func(event harness.Event) {
 		if e.Log != nil {
-			e.Log(string(event.Status) + " " + event.Name + " " + event.Text)
+			detail := event.Text
+			if event.Status == harness.RUNNING {
+				detail = ""
+			}
+			e.Log(string(event.Status) + " " + event.Name + " " + detail)
 		}
 		if emit != nil && event.Name != "" {
 			if status := map[harness.CortexStepStatus]string{harness.RUNNING: "in_progress", harness.DONE: "completed", harness.ERROR: "failed"}[event.Status]; status != "" && acp.Tool(parent, event.ID, event.Name, status, event.Text) {
@@ -822,6 +859,12 @@ func (e *Engine) bindAgents(r *tools.Runtime) {
 			return "", err
 		}
 		worker := &Engine{Admin: e.Admin, Options: opts, Config: cfg, Manager: e.Manager, Client: client, Roots: child.Roots, State: r.State, Profile: e.Profile, Log: e.Log}
+		if e.Ask != nil {
+			worker.Ask = func(prompt string) (string, error) {
+				label := safeField(d.Name + " " + childID)
+				return e.Ask("[subagent " + label + "] " + prompt)
+			}
+		}
 		worker.Model = r.Team.ModelFor(childID, opts.Model)
 		worker.Config.PlannerModel = ""
 		if err := worker.setup(); err != nil {

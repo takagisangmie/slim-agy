@@ -29,6 +29,10 @@ func Render(name string, v any) (string, error) {
 
 // Rules are loaded from low to high priority. Evict the least local entries first.
 func LoadRules(global, root string, budget int) []Rule {
+	return loadRules(global, root, budget, true)
+}
+func PluginRules(root string, budget int) []Rule { return loadRules("", root, budget, false) }
+func loadRules(global, root string, budget int, includeHome bool) []Rule {
 	var rules []Rule
 	size := 0
 	seen := map[string]bool{}
@@ -36,7 +40,7 @@ func LoadRules(global, root string, budget int) []Rule {
 		if base == "" {
 			return
 		}
-		path, err := security.Resolve([]string{base}, rel, false)
+		path, err := security.CustomizationPath(base, rel)
 		if err != nil || seen[path] {
 			return
 		}
@@ -65,7 +69,7 @@ func LoadRules(global, root string, budget int) []Rule {
 		if err != nil || !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return
 		}
-		path, err := security.Resolve([]string{base}, rel, false)
+		path, err := security.CustomizationPath(base, rel)
 		if err != nil {
 			return
 		}
@@ -76,9 +80,15 @@ func LoadRules(global, root string, budget int) []Rule {
 			}
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := os.UserHomeDir(); includeHome && err == nil {
+		load(home, ".gemini/config/AGENTS.md")
+		dir(home, ".gemini/config/rules")
 		load(home, ".gemini/GEMINI.md")
 		dir(home, ".agy/rules")
+	}
+	if !includeHome {
+		dir(root, ".")
+		return rules
 	}
 	for _, base := range []string{global, root} {
 		if base == "" {

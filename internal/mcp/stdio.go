@@ -181,7 +181,7 @@ type rpcError struct {
 func (e *rpcError) Error() string {
 	return fmt.Sprintf("MCP error %d: %s", e.Code, security.Redact(e.Message))
 }
-func (p *process) request(method string, params object) (json.RawMessage, error) {
+func (p *process) request(ctx context.Context, method string, params object) (json.RawMessage, error) {
 	p.seq++
 	if err := p.send(object{"jsonrpc": "2.0", "id": p.seq, "method": method, "params": params}); err != nil {
 		return nil, err
@@ -193,9 +193,9 @@ func (p *process) request(method string, params object) (json.RawMessage, error)
 		}
 		p.header = header
 		var msg struct {
-			JSONRPC, Method string
-			ID, Result      json.RawMessage
-			Error           *rpcError
+			JSONRPC, Method    string
+			ID, Result, Params json.RawMessage
+			Error              *rpcError
 		}
 		if json.Unmarshal(raw, &msg) != nil || msg.JSONRPC != "2.0" {
 			return nil, errors.New("invalid MCP response")
@@ -204,12 +204,7 @@ func (p *process) request(method string, params object) (json.RawMessage, error)
 			if len(msg.ID) == 0 {
 				continue
 			}
-			answer := object{"jsonrpc": "2.0", "id": msg.ID}
-			if msg.Method == "ping" {
-				answer["result"] = object{}
-			} else {
-				answer["error"] = object{"code": -32601, "message": "method not supported"}
-			}
+			answer := answer(ctx, msg.Method, msg.ID, msg.Params)
 			if err = p.send(answer); err != nil {
 				return nil, err
 			}
@@ -221,7 +216,7 @@ func (p *process) request(method string, params object) (json.RawMessage, error)
 		if msg.Error != nil {
 			return nil, msg.Error
 		}
-		if len(msg.Result) == 0 {
+		if len(msg.Result) == 0 || msg.Result[0] != '{' {
 			return nil, errors.New("missing MCP result")
 		}
 		return msg.Result, nil
@@ -238,7 +233,7 @@ func (c *Client) exchange(ctx context.Context, method string, params object) (js
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, p.close)
-	data, err := p.request(method, params)
+	data, err := p.request(ctx, method, params)
 	if err == nil && method == "initialize" {
 		err = p.send(object{"jsonrpc": "2.0", "method": "notifications/initialized"})
 	}
@@ -291,6 +286,8 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-c.lifetime.Done():
+		return nil, errors.New("MCP session closed")
 	case c.slot <- struct{}{}:
 	}
 	defer func() { <-c.slot }()
@@ -331,10 +328,14 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 				initCtx, stop = context.WithTimeout(ctx, 5*time.Second)
 				defer stop()
 			}
-			info, err := c.exchange(initCtx, "initialize", initializeParams())
+			info, err := c.exchange(initCtx, "initialize", initializeParams(ctx))
 			if err == nil {
 				var init struct{ Capabilities map[string]json.RawMessage }
-				_ = json.Unmarshal(info, &init)
+				if json.Unmarshal(info, &init) != nil {
+					p.close()
+					c.proc = nil
+					return nil, errors.New("invalid MCP initialization result")
+				}
 				c.connected(init.Capabilities)
 				break
 			}

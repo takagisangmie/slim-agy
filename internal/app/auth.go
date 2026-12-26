@@ -215,10 +215,14 @@ func (c credentials) needsKey() bool {
 func (c credentials) client() provider.Client {
 	return provider.Client{Format: c.Provider, BaseURL: c.BaseURL, Key: c.Key, API: provider.ModelAPIRetryConfig{Retries: 2, Backoff: 200 * time.Millisecond}, Output: provider.ModelOutputRetryConfig{Retries: 2}}
 }
-func (c credentials) status(out io.Writer) error {
+func (c credentials) status(out io.Writer, sandbox ...bool) error {
 	u, _ := url.Parse(c.BaseURL)
 	u.RawQuery = ""
-	return json.NewEncoder(out).Encode(object{"provider": c.Provider, "model": security.Redact(c.Model), "base_url": security.Redact(u.String()), "api_key_configured": c.Key != "", "source": c.Source})
+	v := object{"provider": c.Provider, "model": security.Redact(c.Model), "base_url": security.Redact(u.String()), "api_key_configured": c.Key != "", "source": c.Source}
+	if len(sandbox) > 0 {
+		v["sandbox"] = sandbox[0]
+	}
+	return json.NewEncoder(out).Encode(v)
 }
 func (c credentials) save(state string, global bool) error {
 	if strings.TrimSpace(c.Key) == "" {

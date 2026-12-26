@@ -1,6 +1,7 @@
 package app
 
 import (
+	"agy/internal/configfile"
 	"agy/internal/tools"
 	"encoding/json"
 	"errors"
@@ -48,7 +49,7 @@ func loadAdmin() (adminSettings, error) {
 			return policy, nil
 		}
 	}
-	data, err := os.ReadFile(path)
+	data, err := configfile.Read(path)
 	if err != nil {
 		return policy, fmt.Errorf("cannot read admin_settings.json: %w", err)
 	}

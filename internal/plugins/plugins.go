@@ -4,11 +4,13 @@ package plugins
 
 import (
 	"agy/internal/cascade"
+	"agy/internal/configfile"
 	"agy/internal/hooks"
 	"agy/internal/mcp"
 	"agy/internal/security"
 	"agy/internal/skills"
 	"archive/zip"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,19 +50,22 @@ type AgentDef struct {
 }
 
 type Plugin struct {
-	Name        string   `json:"name"`
-	Dir         string   `json:"dir"`
-	Version     string   `json:"version,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Path        string   `json:"path"`
-	Enabled     bool     `json:"enabled"`
-	Format      string   `json:"format"`
-	SkillsCount int      `json:"skills_count"`
-	RulesCount  int      `json:"rules_count"`
-	AgentsCount int      `json:"agents_count"`
-	Workflows   int      `json:"workflows_count"`
-	HasHooks    bool     `json:"has_hooks"`
-	MCPServers  []string `json:"mcp_servers,omitempty"`
+	Name         string   `json:"name"`
+	Dir          string   `json:"dir"`
+	Version      string   `json:"version,omitempty"`
+	Description  string   `json:"description,omitempty"`
+	Path         string   `json:"path"`
+	Enabled      bool     `json:"enabled"`
+	Format       string   `json:"format"`
+	SkillsCount  int      `json:"skills_count"`
+	RulesCount   int      `json:"rules_count"`
+	AgentsCount  int      `json:"agents_count"`
+	Workflows    int      `json:"workflows_count"`
+	NeedsReview  bool     `json:"needs_review,omitempty"`
+	HookCommands []string `json:"hook_commands,omitempty"`
+	digest       string
+	HasHooks     bool     `json:"has_hooks"`
+	MCPServers   []string `json:"mcp_servers,omitempty"`
 }
 
 type ValidationReport struct {
@@ -73,7 +78,8 @@ type ValidationReport struct {
 }
 
 type registryFile struct {
-	Disabled []string `json:"disabled,omitempty"`
+	Reviewed map[string]string `json:"reviewed_hooks,omitempty"`
+	Disabled []string          `json:"disabled,omitempty"`
 }
 
 func InstallRoot(state string) string {
@@ -114,8 +120,11 @@ func SearchRoots(state string, workspaceRoots []string) []string {
 		if root == "" {
 			continue
 		}
-		add(filepath.Join(root, ".agy", "plugins"))
-		add(filepath.Join(root, ".agents", "plugins"))
+		for _, rel := range []string{".agy/plugins", ".agents/plugins"} {
+			if dir := confined(root, rel); dir != "" {
+				add(dir)
+			}
+		}
 	}
 	return dirs
 }
@@ -131,6 +140,23 @@ func ValidateName(name string) error {
 	return nil
 }
 
+// Resolve both sides, including a workspace opened through a junction.
+func confined(root, rel string) string {
+	base, err := security.PhysicalPath(root)
+	if err != nil {
+		return ""
+	}
+	path, err := security.PhysicalPath(filepath.Join(root, rel))
+	if err != nil {
+		return ""
+	}
+	sub, err := filepath.Rel(base, path)
+	if err != nil || !filepath.IsLocal(sub) {
+		return ""
+	}
+	return path
+}
+
 func findManifest(dir string) (manifestPath, format string, err error) {
 	candidates := []struct{ rel, fmtName string }{
 		{"plugin.json", "native"},
@@ -140,7 +166,7 @@ func findManifest(dir string) (manifestPath, format string, err error) {
 		{"gemini-extension.json", "gemini-extension"},
 	}
 	for _, c := range candidates {
-		p := filepath.Join(dir, c.rel)
+		p := confined(dir, c.rel)
 		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
 			return p, c.fmtName, nil
 		}
@@ -148,13 +174,35 @@ func findManifest(dir string) (manifestPath, format string, err error) {
 	return "", "", errors.New("no plugin manifest found (expected plugin.json, .antigravity-plugin/plugin.json, .gemini-plugin/plugin.json, .claude-plugin/plugin.json, or gemini-extension.json)")
 }
 
-func loadRegistry(state string) (registryFile, string) {
+func CheckRegistry(state string) error {
+	_, _, err := loadRegistry(state)
+	if err != nil {
+		return fmt.Errorf("read plugin registry: %w", err)
+	}
+	return nil
+}
+
+func loadRegistry(state string) (registryFile, string, error) {
 	path := filepath.Join(InstallRoot(state), "plugins.json")
 	var reg registryFile
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &reg)
+	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
+		return reg, path, errors.New("plugin registry must be a regular file")
 	}
-	return reg, path
+	b, err := configfile.Read(path)
+	if os.IsNotExist(err) {
+		return reg, path, nil
+	}
+	if err == nil {
+		var decoded *registryFile
+		err = configfile.Decode(b, &decoded)
+		if err == nil && decoded == nil {
+			err = errors.New("invalid plugin registry")
+		}
+		if decoded != nil {
+			reg = *decoded
+		}
+	}
+	return reg, path, err
 }
 
 func saveRegistry(path string, reg registryFile) error {
@@ -165,11 +213,14 @@ func saveRegistry(path string, reg registryFile) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0600)
+	return cascade.Atomic(path, b)
 }
 
 func Discover(state string, workspaceRoots []string) []Plugin {
-	reg, _ := loadRegistry(state)
+	reg, _, err := loadRegistry(state)
+	if err != nil {
+		return nil
+	}
 	disabled := map[string]bool{}
 	for _, name := range reg.Disabled {
 		disabled[name] = true
@@ -180,7 +231,10 @@ func Discover(state string, workspaceRoots []string) []Plugin {
 		// Never reactivate a disabled legacy installation during discovery.
 		var blocked []string
 		if len(workspaceRoots) > 0 && os.Getenv("AGY_PLUGINS_DIR") == "" && base == filepath.Join(workspaceRoots[0], ".agy-clone", "plugins") {
-			legacy, _ := loadRegistry(filepath.Dir(base))
+			legacy, _, err := loadRegistry(filepath.Dir(base))
+			if err != nil {
+				continue
+			}
 			blocked = legacy.Disabled
 		}
 		entries, err := os.ReadDir(base)
@@ -188,26 +242,29 @@ func Discover(state string, workspaceRoots []string) []Plugin {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			if e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			dir := filepath.Join(base, e.Name())
+			dir := confined(base, e.Name())
+			if dir == "" {
+				continue
+			}
 			mPath, format, err := findManifest(dir)
 			if err != nil {
 				continue
 			}
-			b, err := os.ReadFile(mPath)
+			b, err := configfile.Read(mPath)
 			if err != nil {
 				continue
 			}
 			var m Manifest
-			if json.Unmarshal(b, &m) != nil {
+			if configfile.Decode(b, &m) != nil {
 				continue
 			}
 			if m.Name == "" {
 				m.Name = e.Name()
 			}
-			if seen[m.Name] {
+			if ValidateName(m.Name) != nil || seen[m.Name] {
 				continue
 			}
 			seen[m.Name] = true
@@ -219,11 +276,23 @@ func Discover(state string, workspaceRoots []string) []Plugin {
 				Path:        dir,
 				Enabled:     !disabled[m.Name] && !disabled[e.Name()] && !slices.Contains(blocked, m.Name) && !slices.Contains(blocked, e.Name()),
 				Format:      format,
-				SkillsCount: countDirSkills(filepath.Join(dir, "skills")),
-				RulesCount:  countMarkdownFiles(filepath.Join(dir, "rules")),
-				AgentsCount: countMarkdownFiles(filepath.Join(dir, "agents")),
-				Workflows:   countWorkflowFiles(filepath.Join(dir, "workflows")),
-				HasHooks:    hasFile(filepath.Join(dir, "hooks.json")) || hasFile(filepath.Join(dir, "hooks", "hooks.json")),
+				SkillsCount: countDirSkills(confined(dir, "skills")),
+				RulesCount:  countMarkdownFiles(confined(dir, "rules")),
+				AgentsCount: countMarkdownFiles(confined(dir, "agents")),
+				Workflows:   countWorkflowFiles(confined(dir, "workflows")),
+			}
+			if hp := hookPath(dir); hp != "" {
+				p.HasHooks = true
+				hs, digest, err := reviewHooks(hp)
+				p.digest = digest
+				p.NeedsReview = err != nil || reg.Reviewed[e.Name()] != digest
+				p.Enabled = p.Enabled && !p.NeedsReview
+				for ev, list := range hs {
+					for _, h := range list {
+						p.HookCommands = append(p.HookCommands, security.Redact(ev+" "+h.Type+" "+h.Command+h.Prompt))
+					}
+				}
+				slices.Sort(p.HookCommands)
 			}
 			if servers, err := readPluginMCP(dir); err == nil {
 				for k := range servers {
@@ -307,13 +376,13 @@ func Validate(target string, strict bool) ValidationReport {
 		return rep
 	}
 	rep.Format = format
-	b, err := os.ReadFile(mPath)
+	b, err := configfile.Read(mPath)
 	if err != nil {
 		rep.Errors = append(rep.Errors, err.Error())
 		return rep
 	}
 	var m Manifest
-	if err := json.Unmarshal(b, &m); err != nil {
+	if err := configfile.Decode(b, &m); err != nil {
 		rep.Errors = append(rep.Errors, "invalid manifest JSON: "+err.Error())
 		return rep
 	}
@@ -348,7 +417,7 @@ func Validate(target string, strict bool) ValidationReport {
 
 	// Validate hooks JSON if present.
 	for _, hRel := range []string{"hooks.json", filepath.Join("hooks", "hooks.json")} {
-		hp := filepath.Join(abs, hRel)
+		hp := confined(abs, hRel)
 		if hasFile(hp) {
 			if _, err := readHooks(hp); err != nil {
 				rep.Errors = append(rep.Errors, hRel+": "+err.Error())
@@ -359,22 +428,22 @@ func Validate(target string, strict bool) ValidationReport {
 	}
 
 	// Validate MCP config JSON if present.
-	for _, mRel := range []string{"mcp_config.json", ".mcp.json"} {
-		mp := filepath.Join(abs, mRel)
+	for _, mRel := range []string{"mcp_config.json", "mcp.json", ".mcp.json"} {
+		mp := confined(abs, mRel)
 		if hasFile(mp) {
 			var raw map[string]json.RawMessage
-			data, _ := os.ReadFile(mp)
-			if err := json.Unmarshal(data, &raw); err != nil {
+			data, _ := configfile.Read(mp)
+			if err := configfile.Decode(data, &raw); err != nil {
 				rep.Errors = append(rep.Errors, mRel+": "+err.Error())
 			}
 		}
 	}
 
 	// Validate skills frontmatter if skills/ exists.
-	if st, err := os.Stat(filepath.Join(abs, "skills")); err == nil && st.IsDir() {
-		entries, _ := os.ReadDir(filepath.Join(abs, "skills"))
+	if st, err := os.Stat(confined(abs, "skills")); err == nil && st.IsDir() {
+		entries, _ := os.ReadDir(confined(abs, "skills"))
 		for _, e := range entries {
-			if e.IsDir() && !hasFile(filepath.Join(abs, "skills", e.Name(), "SKILL.md")) {
+			if e.IsDir() && !hasFile(confined(abs, filepath.Join("skills", e.Name(), "SKILL.md"))) {
 				rep.Warnings = append(rep.Warnings, "skills/"+e.Name()+" missing SKILL.md")
 			}
 		}
@@ -406,6 +475,9 @@ func Install(state, source, customName string) (Plugin, error) {
 		return Plugin{}, err
 	}
 
+	if _, _, err := loadRegistry(state); err != nil {
+		return Plugin{}, fmt.Errorf("plugin registry: %w", err)
+	}
 	root := InstallRoot(state)
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return Plugin{}, err
@@ -427,7 +499,7 @@ func Install(state, source, customName string) (Plugin, error) {
 		return Plugin{}, err
 	}
 	if !hasFile(filepath.Join(next, "hooks.json")) && hasFile(filepath.Join(next, "hooks", "hooks.json")) {
-		b, err := os.ReadFile(filepath.Join(next, "hooks", "hooks.json"))
+		b, err := configfile.Read(filepath.Join(next, "hooks", "hooks.json"))
 		if err != nil {
 			return Plugin{}, err
 		}
@@ -493,13 +565,16 @@ func materializeSource(source string) (string, func(), error) {
 		}
 		return tmp, cleanup, nil
 	}
+	if strings.HasPrefix(source, "github.com/") {
+		source = "https://" + source
+	}
 	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "file://") || strings.HasSuffix(source, ".git") {
 		tmp, err := os.MkdirTemp("", "agy-plugin-git-*")
 		if err != nil {
 			return "", noop, err
 		}
 		cleanup := func() { _ = os.RemoveAll(tmp) }
-		cmd := exec.Command("git", "clone", "--depth", "1", source, tmp)
+		cmd := exec.Command("git", "-c", "http.followRedirects=false", "clone", "--depth", "1", "--", source, tmp)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			cleanup()
 			return "", noop, fmt.Errorf("git clone %s: %w: %s", source, err, strings.TrimSpace(string(out)))
@@ -583,7 +658,7 @@ func copyDirNoSymlinks(src, dst string) error {
 		if d.IsDir() {
 			return os.MkdirAll(target, 0700)
 		}
-		b, err := os.ReadFile(p)
+		b, err := configfile.Read(p)
 		if err != nil {
 			return err
 		}
@@ -595,6 +670,10 @@ func Uninstall(state, name string) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
+	reg, regPath, err := loadRegistry(state)
+	if err != nil {
+		return err
+	}
 	root := InstallRoot(state)
 	target := filepath.Join(root, name)
 	if _, err := os.Stat(target); os.IsNotExist(err) {
@@ -603,16 +682,35 @@ func Uninstall(state, name string) error {
 	if err := os.RemoveAll(target); err != nil {
 		return err
 	}
-	reg, regPath := loadRegistry(state)
+	delete(reg.Reviewed, name)
 	reg.Disabled = slices.DeleteFunc(reg.Disabled, func(s string) bool { return s == name })
 	return saveRegistry(regPath, reg)
 }
 
+// Review binds consent to the exact file shown to the user. Changing the
+// hooks or resolving the same plugin name to a different source revokes it.
+func Approve(state string, p Plugin) error {
+	if p.digest == "" {
+		return errors.New("invalid plugin hooks")
+	}
+	reg, path, err := loadRegistry(state)
+	if err != nil {
+		return err
+	}
+	if reg.Reviewed == nil {
+		reg.Reviewed = map[string]string{}
+	}
+	reg.Reviewed[p.Dir] = p.digest
+	return saveRegistry(path, reg)
+}
 func SetEnabled(state, name string, enabled bool) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("missing plugin name")
 	}
-	reg, regPath := loadRegistry(state)
+	reg, regPath, err := loadRegistry(state)
+	if err != nil {
+		return err
+	}
 	reg.Disabled = slices.DeleteFunc(reg.Disabled, func(s string) bool { return s == name })
 	if !enabled {
 		reg.Disabled = append(reg.Disabled, name)
@@ -679,13 +777,13 @@ func LoadActiveAssets(state string, workspaceRoots []string) ActiveAssets {
 			continue
 		}
 		// Skills
-		skillsDir := filepath.Join(p.Path, "skills")
+		skillsDir := confined(p.Path, "skills")
 		if entries, err := os.ReadDir(skillsDir); err == nil {
 			for _, e := range entries {
 				if !e.IsDir() {
 					continue
 				}
-				md := filepath.Join(skillsDir, e.Name(), "SKILL.md")
+				md := confined(skillsDir, filepath.Join(e.Name(), "SKILL.md"))
 				if !hasFile(md) {
 					continue
 				}
@@ -696,26 +794,23 @@ func LoadActiveAssets(state string, workspaceRoots []string) ActiveAssets {
 				if desc == "" {
 					desc = "Plugin skill from " + p.Name
 				}
-				out.Skills = append(out.Skills, skills.Skill{Name: p.Name + ":" + name, Description: desc, Path: md})
+				out.Skills = append(out.Skills, skills.PluginSkill(skillsDir, p.Name+":"+name, desc, md))
 			}
 		}
-		if st, err := os.Stat(filepath.Join(p.Path, "rules")); err == nil && st.IsDir() {
-			out.RuleDirs = append(out.RuleDirs, filepath.Join(p.Path, "rules"))
+		if st, err := os.Stat(confined(p.Path, "rules")); err == nil && st.IsDir() {
+			out.RuleDirs = append(out.RuleDirs, confined(p.Path, "rules"))
 		}
-		if st, err := os.Stat(filepath.Join(p.Path, "workflows")); err == nil && st.IsDir() {
-			out.WorkflowDirs = append(out.WorkflowDirs, filepath.Join(p.Path, "workflows"))
+		if st, err := os.Stat(confined(p.Path, "workflows")); err == nil && st.IsDir() {
+			out.WorkflowDirs = append(out.WorkflowDirs, confined(p.Path, "workflows"))
 		}
-		if agents, err := readPluginAgents(filepath.Join(p.Path, "agents"), p.Name); err == nil {
+		if agents, err := readPluginAgents(confined(p.Path, "agents"), p.Name); err == nil {
 			out.Agents = append(out.Agents, agents...)
 		}
-		for _, hp := range []string{filepath.Join(p.Path, "hooks.json"), filepath.Join(p.Path, "hooks", "hooks.json")} {
-			if hasFile(hp) {
-				if hs, err := readHooks(hp); err == nil {
-					for ev, list := range hs {
-						out.Hooks[ev] = append(out.Hooks[ev], list...)
-					}
+		if hp := hookPath(p.Path); hp != "" && p.HasHooks {
+			if hs, digest, err := reviewHooks(hp); err == nil && digest == p.digest {
+				for ev, list := range hs {
+					out.Hooks[ev] = append(out.Hooks[ev], list...)
 				}
-				break
 			}
 		}
 		if srvs, err := readPluginMCP(p.Path); err == nil {
@@ -729,59 +824,89 @@ func LoadActiveAssets(state string, workspaceRoots []string) ActiveAssets {
 	return out
 }
 
+func hookPath(dir string) string {
+	for _, rel := range []string{"hooks.json", "hooks/hooks.json"} {
+		if p := confined(dir, rel); p != "" && hasFile(p) {
+			return p
+		}
+	}
+	return ""
+}
 func readHooks(path string) (map[string][]hooks.Handler, error) {
-	b, err := os.ReadFile(path)
+	hs, _, err := reviewHooks(path)
+	return hs, err
+}
+func reviewHooks(path string) (map[string][]hooks.Handler, string, error) {
+	b, err := configfile.Read(path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, err
+	if err = configfile.Decode(b, &raw); err != nil {
+		return nil, "", err
 	}
 	if inner, ok := raw["hooks"]; ok {
-		if err := json.Unmarshal(inner, &raw); err != nil {
-			return nil, err
+		raw = nil
+		if err = json.Unmarshal(inner, &raw); err != nil {
+			return nil, "", err
 		}
 	}
 	out := map[string][]hooks.Handler{}
 	for ev, payload := range raw {
-		var list []hooks.Handler
-		if err := json.Unmarshal(payload, &list); err == nil {
-			out[ev] = list
+		if !slices.Contains(hooks.Events, ev) {
 			continue
 		}
-		// Also support Claude hooks format [{matcher: ..., hooks: [{type, command, prompt}]}].
-		var blocks []struct {
-			Hooks []hooks.Handler `json:"hooks"`
+		var entries []struct {
+			hooks.Handler
+			Hooks []hooks.Handler
 		}
-		if err := json.Unmarshal(payload, &blocks); err == nil {
-			for _, blk := range blocks {
-				out[ev] = append(out[ev], blk.Hooks...)
+		if err = json.Unmarshal(payload, &entries); err != nil {
+			return nil, "", err
+		}
+		for _, entry := range entries {
+			hs := entry.Hooks
+			if hs == nil {
+				hs = []hooks.Handler{entry.Handler}
+			}
+			for _, h := range hs {
+				if h.Matcher == "" {
+					h.Matcher = entry.Matcher
+				}
+				if h.Type == "" && h.Command != "" {
+					h.Type = "command"
+				}
+				if !(h.Type == "command" && h.Command != "" || h.Type == "prompt" && h.Prompt != "") {
+					return nil, "", fmt.Errorf("invalid %s handler", ev)
+				}
+				if err := h.Validate(); err != nil {
+					return nil, "", err
+				}
+				out[ev] = append(out[ev], h)
 			}
 		}
 	}
-	return out, nil
+	return out, fmt.Sprintf("%x", sha256.Sum256(append([]byte(path+"\x00"), b...))), nil
 }
 
 func readPluginMCP(pluginDir string) (map[string]mcp.Config, error) {
-	for _, rel := range []string{"mcp_config.json", ".mcp.json"} {
-		mp := filepath.Join(pluginDir, rel)
+	for _, rel := range []string{"mcp_config.json", "mcp.json", ".mcp.json"} {
+		mp := confined(pluginDir, rel)
 		if !hasFile(mp) {
 			continue
 		}
-		b, err := os.ReadFile(mp)
+		b, err := configfile.Read(mp)
 		if err != nil {
 			return nil, err
 		}
 		var outer map[string]json.RawMessage
-		if err := json.Unmarshal(b, &outer); err != nil {
+		if err := configfile.Decode(b, &outer); err != nil {
 			return nil, err
 		}
 		if inner, ok := outer["mcpServers"]; ok {
 			b = inner
 		}
 		out := map[string]mcp.Config{}
-		if err := json.Unmarshal(b, &out); err != nil {
+		if err := configfile.Decode(b, &out); err != nil {
 			return nil, err
 		}
 		for k, v := range out {
@@ -806,8 +931,11 @@ func readPluginAgents(dir, pluginName string) ([]AgentDef, error) {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
-		full := filepath.Join(dir, e.Name())
-		b, err := os.ReadFile(full)
+		full := confined(dir, e.Name())
+		if full == "" || !hasFile(full) {
+			continue
+		}
+		b, err := configfile.Read(full)
 		if err != nil {
 			continue
 		}
@@ -832,7 +960,7 @@ func readPluginAgents(dir, pluginName string) ([]AgentDef, error) {
 }
 
 func parseFrontmatterMeta(path string) (string, string) {
-	b, err := os.ReadFile(path)
+	b, err := configfile.Read(path)
 	if err != nil {
 		return "", ""
 	}
@@ -878,6 +1006,8 @@ func stageMCP(dir string) error {
 	embedded := false
 	if hasFile(dest) {
 		source = dest
+	} else if hasFile(filepath.Join(dir, "mcp.json")) {
+		source = filepath.Join(dir, "mcp.json")
 	} else if !hasFile(source) {
 		path, _, err := findManifest(dir)
 		if err != nil {
@@ -886,12 +1016,12 @@ func stageMCP(dir string) error {
 		source = path
 		embedded = true
 	}
-	raw, err := os.ReadFile(source)
+	raw, err := configfile.Read(source)
 	if err != nil {
 		return err
 	}
 	var outer map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &outer); err != nil {
+	if err = configfile.Decode(raw, &outer); err != nil {
 		return err
 	}
 	if inner, ok := outer["mcpServers"]; ok {
@@ -900,7 +1030,7 @@ func stageMCP(dir string) error {
 		return nil
 	}
 	var servers map[string]map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &servers); err != nil {
+	if err = configfile.Decode(raw, &servers); err != nil {
 		return err
 	}
 	for _, srv := range servers {

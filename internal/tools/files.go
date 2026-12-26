@@ -153,6 +153,56 @@ type Hunk struct {
 	AllowMultiple       bool
 }
 
+// An explicit empty replacement is deletion. A missing or null one is a
+// malformed request. Check the original JSON before zero values erase this distinction.
+func checkReplacements(raw []byte, a Args) error {
+	var input struct {
+		Replacement *string
+		Edits       []struct{ Replacement *string }
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return err
+	}
+	var missing []string
+	if a.Target != "" && input.Replacement == nil {
+		missing = append(missing, "Target")
+	}
+	for i, h := range input.Edits {
+		if h.Replacement == nil {
+			missing = append(missing, fmt.Sprintf("edit %d", i+1))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing Replacement for %s, use an explicit empty string to delete", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func lineEnding(src string) string {
+	if !strings.Contains(src, "\n") {
+		return ""
+	}
+	n := strings.Count(src, "\r\n")
+	total := strings.Count(src, "\n")
+	if n > 0 && n != total {
+		return ""
+	}
+	if n > 0 {
+		return "\r\n"
+	}
+	return "\n"
+}
+func preserveEOL(eol, content string) string {
+	if eol == "" {
+		return content
+	}
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	if eol == "\r\n" {
+		content = strings.ReplaceAll(content, "\n", "\r\n")
+	}
+	return content
+}
+
 func EditFile(path string, edits []Hunk) error {
 	before, err := readImage(path)
 	if err != nil {
@@ -178,6 +228,7 @@ func applyHunks(src string, edits []Hunk) ([]byte, string, error) {
 	}
 	var all []span
 	problems := make([]string, len(edits))
+	eol := lineEnding(src)
 	hasCRLF := strings.Contains(src, "\r\n")
 	for k, h := range edits {
 		if h.Target == "" {
@@ -194,6 +245,7 @@ func applyHunks(src string, edits []Hunk) ([]byte, string, error) {
 				}
 			}
 		}
+		replacement = preserveEOL(eol, replacement)
 		first := len(all)
 		for pos := 0; pos < len(src); {
 			i := strings.Index(src[pos:], target)
@@ -279,6 +331,11 @@ func WriteFile(path, content string, overwrite, appendMode bool) error {
 		return errors.New("append conflicts with overwrite")
 	}
 	if overwrite {
+		if before, err := os.ReadFile(path); err == nil {
+			content = preserveEOL(string(before), content)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		return cascade.Atomic(path, []byte(content))
 	}
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
@@ -375,7 +432,25 @@ func (r *Runtime) file(name string, a Args) (Result, error) {
 		if mime := imageTypes[strings.ToLower(filepath.Ext(path))]; mime != "" {
 			return loadImage(path, mime)
 		}
+		if documentType(path) {
+			v, err := documentText(path, a.SpreadsheetOptions)
+			if err != nil {
+				return Result{}, err
+			}
+			return r.limit(v)
+		}
 		v, e := ReadFile(path, a.StartLine, a.EndLine, a.ByteOffset)
+		if e == nil && a.IncludeLineNumbers {
+			var out strings.Builder
+			n := max(1, a.StartLine)
+			for line := range strings.SplitAfterSeq(v, "\n") {
+				if line != "" {
+					fmt.Fprintf(&out, "%d:%s", n, line)
+					n++
+				}
+			}
+			return r.limit(out.String())
+		}
 		return text(v), e
 	}
 	before, err := readImage(path)
@@ -391,7 +466,7 @@ func (r *Runtime) file(name string, a Args) (Result, error) {
 		if before.exists && !a.Append && !a.Overwrite {
 			return Result{}, os.ErrExist
 		}
-		after = []byte(a.Content)
+		after = []byte(preserveEOL(lineEnding(string(before.data)), a.Content))
 		if a.Append {
 			after = append(bytes.Clone(before.data), after...)
 		}

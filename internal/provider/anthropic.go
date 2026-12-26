@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -241,16 +243,36 @@ type Client struct {
 	Output               ModelOutputRetryConfig
 }
 type apiError struct {
+	unavailable       bool
 	status            int
 	streamUnsupported bool
 	retryAfter        time.Duration
 }
 
+var certificateFailure = errors.New("TLS certificate verification failed. Check the provider host and trusted certificates")
+var timeoutFailure = errors.New("model request timed out. Retry or increase --print-timeout")
+
 func PermanentRequestError(err error) bool {
 	var e apiError
-	return errors.As(err, &e) && e.status >= 400 && e.status < 500 && e.status != 408 && e.status != 429
+	return errors.Is(err, certificateFailure) || errors.As(err, &e) && (e.unavailable || e.status >= 400 && e.status < 500 && e.status != 408 && e.status != 429)
 }
+func Retryable(err error) bool {
+	if PermanentRequestError(err) {
+		return false
+	}
+	var ae apiError
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, timeoutFailure) || errors.Is(err, connectionFailure) || errors.As(err, &ae) && (ae.status == 408 || ae.status == 429 || ae.status >= 500)
+}
+
+var connectionFailure = errors.New("messages request failed")
+
 func (e apiError) Error() string {
+	if e.unavailable {
+		return fmt.Sprintf("HTTP %d model unavailable for this account. Check --model and provider access", e.status)
+	}
+	if e.status == 408 || e.status == 504 {
+		return fmt.Sprintf("HTTP %d %s", e.status, timeoutFailure)
+	}
 	if e.status == http.StatusUnauthorized || e.status == http.StatusForbidden {
 		return fmt.Sprintf("HTTP %d %s. Run /logout or 'slim-agy auth login' to sign in with another key", e.status, http.StatusText(e.status))
 	}
@@ -456,7 +478,15 @@ func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Re
 	}
 	resp, e := client.Do(req)
 	if e != nil {
-		return res, errors.New("messages request failed")
+		var cert *tls.CertificateVerificationError
+		if errors.As(e, &cert) {
+			return res, certificateFailure
+		}
+		var ne net.Error
+		if errors.As(e, &ne) && ne.Timeout() {
+			return res, timeoutFailure
+		}
+		return res, connectionFailure
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -464,9 +494,15 @@ func (c Client) generate(ctx context.Context, r Request, delta func(string)) (Re
 		if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
 			ae.retryAfter = min(30*time.Second, time.Duration(secs)*time.Second)
 		}
-		if resp.StatusCode == 400 && r.Stream {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-			s := strings.ToLower(string(raw))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		s := strings.ToLower(string(raw))
+		for _, marker := range []string{"model_not_found", "model_not_available", "model_access_denied", "unsupported_model", "model is unavailable for", "model is not available for", "model is not enabled", "access to this model", "model does not exist", "not licensed for"} {
+			if strings.Contains(s, marker) {
+				ae.unavailable = true
+				break
+			}
+		}
+		if resp.StatusCode == 400 && r.Stream && !ae.unavailable {
 			// Only negotiate non-streaming when the endpoint explicitly rejects streaming.
 			ae.streamUnsupported = !strings.Contains(s, "invalid_request_error") && (strings.Contains(s, "streaming is not supported") || strings.Contains(s, "unsupported_stream") || strings.Contains(s, "stream is not supported"))
 		}
