@@ -21,7 +21,9 @@ import (
 
 func TestSkillDiscoveryAndLazyRead(t *testing.T) {
 	r := runtimeAt(t)
-	root, home := r.Roots[0], t.TempDir()
+	root := r.Roots[0]
+	home, err := security.PhysicalPath(t.TempDir())
+	must(t, err)
 	t.Setenv("AGY_SKILLS_DIR", "")
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOME", home)
