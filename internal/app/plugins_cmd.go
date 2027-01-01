@@ -63,6 +63,13 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 				fmt.Fprintln(out, safeField(cmd))
 			}
 		}
+		if !confirmed && e.Ask != nil && !jsonOut {
+			answer, err := e.Ask("Enable these plugin hooks? Type y to approve > ")
+			if err != nil {
+				return err
+			}
+			confirmed = answer == "y" || answer == "Y"
+		}
 		if confirmed {
 			return plugins.Approve(e.profile(), p)
 		}
@@ -198,11 +205,12 @@ func (e *Engine) managePlugins(args []string, out io.Writer) error {
 			status = "INVALID"
 		}
 		fmt.Fprintf(out, "%s %s (%s)\n", status, security.Redact(rep.Path), rep.Format)
+		fmt.Fprintln(out, "Themes:", rep.Components["themes"])
 		for _, w := range rep.Warnings {
-			fmt.Fprintln(out, "warning:", w)
+			fmt.Fprintln(out, "warning:", safeField(w))
 		}
 		for _, eMsg := range rep.Errors {
-			fmt.Fprintln(out, "error:", eMsg)
+			fmt.Fprintln(out, "error:", safeField(eMsg))
 		}
 		if !rep.Valid {
 			return errors.New("plugin validation failed")

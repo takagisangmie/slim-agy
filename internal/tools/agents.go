@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const DefaultDepth = 10
+const DefaultDepth = 5
 
 func CheckDepth(depth, limit int) error {
 	if limit == 0 {
@@ -662,7 +662,12 @@ func (t *Team) status(active bool) []WorkerStatus {
 		}
 		rows = append(rows, WorkerStatus{m.ID, m.Name, m.Model, state})
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Name != rows[j].Name {
+			return rows[i].Name < rows[j].Name
+		}
+		return rows[i].ID < rows[j].ID
+	})
 	return rows
 }
 

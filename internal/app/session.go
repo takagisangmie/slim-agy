@@ -26,6 +26,11 @@ import (
 )
 
 type Settings struct {
+	ShowHeadlessSessions                                                                            *bool
+	TerminalTitle                                                                                   titleSetting
+	TitleLine                                                                                       struct{ Type, Command string }
+	ModelDisplayName, Effort                                                                        string
+	Orchestrator                                                                                    struct{ Planner, Executor string }
 	ExactApprovals                                                                                  []string
 	StatusLine                                                                                      struct{ Type, Command string }
 	MCPServers                                                                                      servers
@@ -50,6 +55,26 @@ func decodeSettings(b []byte, cfg *Settings) error {
 	local := servers{}
 	for k, v := range fields {
 		key := strings.ReplaceAll(k, "_", "")
+		if strings.EqualFold(key, "model") {
+			if len(v) > 0 && v[0] == '{' {
+				var model struct {
+					ID          string
+					DisplayName string `json:"display_name"`
+					Label       string `json:"displayName"`
+					Effort      string
+				}
+				if err := json.Unmarshal(v, &model); err != nil {
+					return err
+				}
+				cfg.ModelDisplayName = first(model.DisplayName, model.Label)
+				cfg.Model = first(model.ID, cfg.ModelDisplayName)
+				if model.Effort != "" {
+					cfg.Effort = model.Effort
+				}
+				continue
+			}
+			cfg.ModelDisplayName = ""
+		}
 		if strings.EqualFold(key, "permissions") {
 			var grants map[string]json.RawMessage
 			if err := json.Unmarshal(v, &grants); err != nil {
@@ -99,7 +124,10 @@ func decodeSettings(b []byte, cfg *Settings) error {
 }
 
 type Engine struct {
+	warning       func(string)
 	planLocked    bool
+	headless      bool
+	titlePaused   bool
 	input         *turnInput
 	pluginServers []string
 	approvals     approvalStore
@@ -454,6 +482,9 @@ func (e *Engine) sessionGoal(id string) (bool, string) {
 }
 
 func (e *Engine) sessionTitle(id string) string {
+	if e.Manager == nil || id == "" {
+		return ""
+	}
 	steps, err := e.Manager.Store.Load(id)
 	if err != nil {
 		return ""
@@ -521,7 +552,7 @@ func (e *Engine) btw(ctx context.Context, id, question string, out io.Writer) er
 		return err
 	}
 	sys, err := harness.Render("system", harness.Mixins{
-		Skills: env.Skills, Root: env.Root, OS: env.OS, Shell: env.Shell, Branch: env.Branch,
+		Skills: env.Skills, Catalog: env.Catalog, Root: env.Root, OS: env.OS, Shell: env.Shell, Branch: env.Branch,
 		Overrides: strings.TrimSpace(e.Config.SystemPrompt + "\nAnswer the user's side question directly using current context. Do not mutate files or claim edits."),
 		Rules:     env.Rules, NonInteractive: true, Effort: e.Effort,
 	})
@@ -726,6 +757,21 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 			}
 		}
 	}
+	if parentID == "" {
+		steps, err := e.Manager.Store.Load(id)
+		if err != nil {
+			return "", err
+		}
+		// A mere load, /usage or a rejected prompt never promotes a conversation.
+		fresh := !slices.ContainsFunc(steps, func(st cascade.Step) bool {
+			return st.Role == "user" || st.Role == "checkpoint" || st.Role == "headless"
+		})
+		if fresh && e.headless || !e.headless && cascade.Headless(steps) {
+			if err = r.Record("headless", e.headless); err != nil {
+				return "", err
+			}
+		}
+	}
 	if err = r.Record("user", prompt); err != nil {
 		return "", err
 	}
@@ -794,7 +840,7 @@ func (e *Engine) turn(parent context.Context, r *tools.Runtime, parentID, prompt
 		if parentID != "" {
 			model.ID = r.Team.ModelFor(id, model.ID)
 		}
-		sys, err := harness.Render("system", harness.Mixins{Skills: env.Skills, Root: env.Root, OS: env.OS, Shell: env.Shell, Branch: env.Branch, Overrides: overrides, Rules: rules, NonInteractive: e.Ask == nil, Planning: plan.Planning, Dual: plan.Dual(), Handoff: plan.Handoff, Effort: model.Effort, Schema: e.Schema, Auto: r.Gate != nil})
+		sys, err := harness.Render("system", harness.Mixins{Skills: env.Skills, Catalog: env.Catalog, Root: env.Root, OS: env.OS, Shell: env.Shell, Branch: env.Branch, Overrides: overrides, Rules: rules, NonInteractive: e.Ask == nil, Planning: plan.Planning, Dual: plan.Dual(), Handoff: plan.Handoff, Effort: model.Effort, Schema: e.Schema, Auto: r.Gate != nil})
 		if err != nil {
 			return provider.Response{}, err
 		}

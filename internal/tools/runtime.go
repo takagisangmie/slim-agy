@@ -32,32 +32,32 @@ type Args struct {
 	Steps                           []Step
 	Questions                       []Question
 	Definition
-	Path, Content, Target, Replacement                              string
-	DirectoryPath, SearchDirectory                                  string
-	Paths                                                           []string
-	Overwrite, Append, AllowMultiple                                bool
-	CaseInsensitive, IsRegex                                        bool
-	Edits                                                           []Hunk
-	ArtifactMetadata                                                *ArtifactMetadata
-	StartLine, EndLine, ByteOffset, Offset                          int
-	Scope, Query, Type                                              string
-	Queries                                                         []string
-	Limit, Count                                                    int
-	CommandLine, Cwd, Action, TaskID, Input, Script, ScriptPath     string
-	Args                                                            []string
-	IsDaemon, Sync, ExactTiming                                     bool
-	MaxTimeoutMs, WaitMsBeforeAsync, DurationSeconds, MaxIterations int
-	CronExpression, Prompt, TimerCondition                          string
-	TypeName, Workspace, Role, Brief, Message, To, Recipient        string
-	AgentID, Channel, Focus, Grant                                  string
-	ConversationIds, Tasks                                          []string
-	N, Since, Seq                                                   int
-	Seqs                                                            []int
-	Async, MentionsOnly                                             bool
-	Reversible                                                      *bool
-	Reason, Plan, Question, Summary, Server, ServerName, URI, Tool  string
-	ToolName, URL, Domain, SearchType, CountryCode, Kind            string
-	Arguments                                                       map[string]any
+	Path, Content, Target, Replacement                                                          string
+	DirectoryPath, SearchDirectory                                                              string
+	Paths                                                                                       []string
+	Overwrite, Append, AllowMultiple                                                            bool
+	CaseInsensitive, IsRegex                                                                    bool
+	Edits                                                                                       []Hunk
+	ArtifactMetadata                                                                            *ArtifactMetadata
+	StartLine, EndLine, ByteOffset, Offset                                                      int
+	Scope, Query, Type                                                                          string
+	Queries                                                                                     []string
+	Limit, Count                                                                                int
+	CommandLine, Cwd, Action, TaskID, Input, Script, ScriptPath                                 string
+	Args                                                                                        []string
+	IsDaemon, Sync, ExactTiming                                                                 bool
+	NotificationTimeoutSeconds, MaxTimeoutMs, WaitMsBeforeAsync, DurationSeconds, MaxIterations int
+	CronExpression, Prompt, TimerCondition                                                      string
+	TypeName, Workspace, Role, Brief, Message, To, Recipient                                    string
+	AgentID, Channel, Focus, Grant                                                              string
+	ConversationIds, Tasks                                                                      []string
+	N, Since, Seq                                                                               int
+	Seqs                                                                                        []int
+	Async, MentionsOnly                                                                         bool
+	Reversible                                                                                  *bool
+	Reason, Plan, Question, Summary, Server, ServerName, URI, Tool                              string
+	ToolName, URL, Domain, SearchType, CountryCode, Kind                                        string
+	Arguments                                                                                   map[string]any
 }
 
 func Decode(input json.RawMessage) (Args, error) {
@@ -222,7 +222,7 @@ var specs = map[string]string{
 	"read_artifact":         "Path! StartLine:i EndLine:i ByteOffset:i|Read a session artifact.",
 	"search_transcript":     "Query!|Find text in this conversation.",
 	"computer_sandbox_read": "Path!|Read a workspace file.",
-	"run_command":           "CommandLine! Cwd WaitMsBeforeAsync:i MaxTimeoutMs:i IsDaemon:b Sync:b|" + shellDescription + " A running TaskId can be checked with manage_task. Sync waits for exit.",
+	"run_command":           "CommandLine! Cwd WaitMsBeforeAsync:i MaxTimeoutMs:i NotificationTimeoutSeconds:i IsDaemon:b Sync:b|" + shellDescription + " A running TaskId can be checked with manage_task. Sync waits for exit.",
 	"run_workflow":          "Script ScriptPath Args:a Cwd WaitMsBeforeAsync:i Sync:b|Run one Python script or script path.",
 	"manage_task":           "Action! TaskId Input ByteOffset:i|Use list, status, log (byte offset), send_input or kill.",
 	"schedule":              "DurationSeconds:i CronExpression Prompt! TimerCondition MaxIterations:i IsDaemon:b ExactTiming:b|Schedule a prompt by duration or five-field cron. Cancel early on TimerCondition ('never', 'any', sender ID, or file path).",

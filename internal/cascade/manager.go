@@ -3,8 +3,10 @@ package cascade
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -136,7 +138,23 @@ func (m *CascadeManager) ForkConversation(id string) (string, error) {
 	m.mu.Lock()
 	m.get(child).parent = id
 	m.mu.Unlock()
-	return child, m.Store.Replace(child, steps)
+	// A fork gets a new coordinator and board. Keep dialogue and usage,
+	// but do not transfer the parent's roster, pending tasks or board grants.
+	fork := make([]Step, 0, len(steps))
+	for _, s := range steps {
+		switch s.Role {
+		case "agent", "task", "swarm", "swarm_state", "board", "roster", "headless":
+			continue
+		case "tool_groups":
+			var groups []string
+			if json.Unmarshal(s.Content, &groups) == nil {
+				groups = slices.DeleteFunc(groups, func(g string) bool { return g == "swarm" })
+				s.Content, _ = json.Marshal(groups)
+			}
+		}
+		fork = append(fork, s)
+	}
+	return child, m.Store.Replace(child, fork)
 }
 func (m *CascadeManager) RevertToStep(id string, index int) error {
 	m.mu.Lock()

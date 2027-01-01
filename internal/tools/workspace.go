@@ -18,7 +18,18 @@ func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
 	if git, e := exec.LookPath("git"); e == nil {
 		if _, e = os.Lstat(filepath.Join(root, ".git")); e == nil {
 			gitCommand := func(args ...string) *exec.Cmd {
-				c := exec.CommandContext(ctx, git, append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", root}, args...)...)
+				base := []string{
+					"-c", "core.hooksPath=" + os.DevNull,
+					"-c", "core.longpaths=true",
+					"-c", "core.quotepath=false",
+					"-c", "diff.noprefix=false",
+					"-c", "diff.mnemonicPrefix=false",
+					"-c", "diff.submodule=short",
+					"-c", "apply.whitespace=nowarn",
+					"-C", root,
+				}
+				c := exec.CommandContext(ctx, git, append(base, args...)...)
+				c.WaitDelay = 2 * time.Second
 				for _, kv := range CommandEnv() {
 					if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
 						c.Env = append(c.Env, kv)
@@ -29,6 +40,7 @@ func isolateWorkspace(ctx context.Context, root, dest, branch string) error {
 			}
 			if gitCommand("rev-parse", "--verify", "--quiet", "HEAD^{commit}").Run() == nil {
 				if b, e := gitCommand("worktree", "add", "-b", branch, dest, "HEAD").CombinedOutput(); e != nil {
+					cleanupWorkspace(root, dest, branch)
 					return fmt.Errorf("git worktree %w %s", e, b)
 				}
 				for _, args := range [][]string{{"diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "HEAD", "--"}, {"ls-files", "--others", "--exclude-standard", "-z", "--"}} {
@@ -218,22 +230,26 @@ func cleanupWorkspace(root, dest, branch string) {
 	if filepath.Base(filepath.Dir(dest)) != "worktrees" || branch != "agy-"+filepath.Base(dest) {
 		return
 	}
-	if st, e := os.Lstat(filepath.Join(dest, ".git")); e == nil && st.Mode().IsRegular() {
-		ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
-		defer stop()
-		git := func(args ...string) error {
-			cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.hooksPath=" + os.DevNull}, args...)...)
-			for _, kv := range CommandEnv() {
-				if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
-					cmd.Env = append(cmd.Env, kv)
-				}
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	git := func(args ...string) error {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.longpaths=true"}, args...)...)
+		cmd.WaitDelay = 2 * time.Second
+		for _, kv := range CommandEnv() {
+			if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+				cmd.Env = append(cmd.Env, kv)
 			}
-			cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-			return cmd.Run()
 		}
-		if git("worktree", "remove", "--force", dest) == nil {
-			_ = git("branch", "-d", branch)
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		return cmd.Run()
+	}
+	if _, e := os.Lstat(filepath.Join(root, ".git")); e == nil {
+		if st, e := os.Lstat(filepath.Join(dest, ".git")); e == nil && st.Mode().IsRegular() {
+			_ = git("worktree", "remove", "--force", dest)
 		}
+		_ = os.RemoveAll(dest)
+		_ = git("worktree", "prune")
+		_ = git("branch", "-D", branch)
 		return
 	}
 	_ = os.RemoveAll(dest)

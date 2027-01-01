@@ -13,7 +13,7 @@ import (
 type Rule struct{ Path, Body string }
 type Mixins struct {
 	Skills                                   []skills.Skill
-	OS, Shell, Branch                        string
+	OS, Shell, Branch, Catalog               string
 	Root, Overrides, Effort, Handoff, Schema string
 	Rules                                    []Rule
 	NonInteractive, Auto, Planning, Dual     bool

@@ -69,12 +69,13 @@ type Plugin struct {
 }
 
 type ValidationReport struct {
-	Valid    bool     `json:"valid"`
-	Path     string   `json:"path"`
-	Name     string   `json:"name,omitempty"`
-	Format   string   `json:"format,omitempty"`
-	Errors   []string `json:"errors,omitempty"`
-	Warnings []string `json:"warnings,omitempty"`
+	Components map[string]int `json:"components"`
+	Valid      bool           `json:"valid"`
+	Path       string         `json:"path"`
+	Name       string         `json:"name,omitempty"`
+	Format     string         `json:"format,omitempty"`
+	Errors     []string       `json:"errors,omitempty"`
+	Warnings   []string       `json:"warnings,omitempty"`
 }
 
 type registryFile struct {
@@ -360,6 +361,12 @@ func Validate(target string, strict bool) ValidationReport {
 	if err != nil {
 		return ValidationReport{Path: target, Errors: []string{err.Error()}}
 	}
+	if filepath.Base(abs) == "plugin.json" {
+		abs = filepath.Dir(abs)
+		if slices.Contains([]string{".antigravity-plugin", ".gemini-plugin", ".claude-plugin"}, filepath.Base(abs)) {
+			abs = filepath.Dir(abs)
+		}
+	}
 	rep := ValidationReport{Path: abs}
 	st, err := os.Lstat(abs)
 	if err != nil {
@@ -449,6 +456,7 @@ func Validate(target string, strict bool) ValidationReport {
 		}
 	}
 
+	rep.validateAssets(abs)
 	rep.Valid = len(rep.Errors) == 0 && (!strict || len(rep.Warnings) == 0)
 	return rep
 }
@@ -910,6 +918,14 @@ func readPluginMCP(pluginDir string) (map[string]mcp.Config, error) {
 			return nil, err
 		}
 		for k, v := range out {
+			if v.URL == "" {
+				var raw map[string]struct {
+					HTTPURL string `json:"httpUrl"`
+				}
+				if configfile.Decode(b, &raw) == nil {
+					v.URL = raw[k].HTTPURL
+				}
+			}
 			for i, arg := range v.Args {
 				v.Args[i] = strings.ReplaceAll(arg, "${CLAUDE_PLUGIN_ROOT}", pluginDir)
 			}

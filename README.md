@@ -2,11 +2,11 @@
 
 [English](README.md) | [Simplified Chinese](README.zh-CN.md)
 
-**`slim-agy` (`1.6.4-slim.1`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes through upstream `1.6.4`.
+**`slim-agy` (`1.6.5-slim.1`)** is a zero-telemetry, single-file coding assistant for Windows, macOS, and Linux. This independent implementation uses the Go standard library (`CGO_ENABLED=0`), removes all telemetry/OTLP outbound reporting, and connects directly to your configured model provider using an API key (default `500000` context window via `--context-window` / `AGY_CONTEXT_WINDOW` and `131072` max output tokens via `--max-tokens`). This release incorporates local CLI changes through upstream `1.6.5` (including the `1.6.4` changelog).
 
 The Windows binary bundles SHA-256-verified copies of `rg.exe` and Python 3.13.3. See [platform behavior](#platform-behavior) for shell, search, and workflow support.
 
-Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.4-slim.1`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
+Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2.1.351-slim.6`), [slim-agy](https://github.com/takagisangmie/slim-agy) (`1.6.5-slim.1`), and [slim-cdx](https://github.com/takagisangmie/slim-cdx) (`0.178.0-slim.5`).
 
 ---
 
@@ -14,13 +14,13 @@ Related projects include [slim-cc](https://github.com/takagisangmie/slim-cc) (`2
 
 Download the binary for your OS and CPU together with `SHA256SUMS.txt` from [GitHub Releases](https://github.com/takagisangmie/slim-agy/releases).
 
-| Platform | CPU | Release Asset | Size (`v1.6.4-slim.1`) |
+| Platform | CPU | Release Asset | Size (`v1.6.5-slim.1`) |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.57 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.42 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 10.17 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.96 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 9.25 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.66 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.50 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 10.26 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 10.05 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 9.31 MiB |
 
 ### macOS and Linux
 
@@ -120,15 +120,15 @@ Use `--effort low`, `medium`, `high` or `max` to set Anthropic `output_config.ef
 
 In the REPL, press Ctrl+C during generation or a running command to return to the prompt. A color terminal highlights tool titles, step status and unified changes in `/diff`. Set `NO_COLOR` for plain text. Redirected output and JSON modes disable styling. File changes retain a summary when the current file no longer matches its checkpoint or a detailed diff is unavailable.
 
-## Local changes in 1.6.1–1.6.4
+## Local changes in 1.6.1–1.6.5
 
-The reference executable reports `1.6.4`. Its bundled changelog ends at `1.6.3`, so this list describes the behavior implemented and tested here. No separate `1.6.4` release notes were available in that build.
+The reference executable reports `1.6.5` and its bundled changelog runs through `1.6.4` (no separate `1.6.5` changelog section was published in that build). The list below covers the local CLI, security, plugin, MCP, ACP, and runtime behavior implemented and verified here.
 
-- **Plugins and permissions.** Local Agent Plugins 1.1 can supply `hooks.json` handlers for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`. Inspect the displayed commands before running `slim-agy plugin enable NAME --yes`. Plugins marked `needs review` remain inactive until approved. Changing the hook file requires another review. `/hooks` labels plugin handlers read-only. Rewritten tool inputs go through normal permissions and appear in ACP notifications. Explicit `ask` takes precedence over saved `allow`. Commands that set launcher variables such as `HGMERGE`, `P4EDITOR` or `PYTHONUSERBASE` need exact grants.
-- **Editing and tools.** `edit_file` rejects omitted or null replacements. Use `"Replacement":""` for intentional deletion. Overwrites and edits preserve uniform line endings. `read_file` returns unnumbered text by default. Use `IncludeLineNumbers` to opt in. DOCX, PPTX, XLSX, ODT, ODP and ODS support local text extraction without executing macros or formulas. For XLSX, pass `"SpreadsheetOptions":{"Sheet":"Prices","Range":"A1:C20"}`. The limits are 64 MiB per archive and 16 MiB for extracted XML and text.
-- **Sessions and agents.** `/resume` lists sessions, `/resume ID` restores one and `/projects` lists the current scope and up to ten recent named scopes. `--no-server` selects the built-in standalone behavior. `-i` recognizes local commands. Shift+Backspace works on Kitty-compatible terminals. Titles use the opening request locally and skip greetings. `/grill-me` groups related questions with suggested answers. Compaction remembers skills to revisit. Up to 16 consecutive parallel-safe calls run together. A failed sibling skips a subsequent `swarm_wait`. Branch workers copy local changes and omit nested repositories. Failed launches clean up unused worktrees.
-- **MCP and ACP.** Settings, plugin manifests and MCP configuration accept UTF-8 BOM, comments and trailing commas. Workspace `mcp_config.json` can supplement `.mcp.json`. The MCP client supports explicit form replies, cancellation while queued and HTTP/2 keepalives. It declines URL prompts and unattended forms. ACP accepts image-only messages and honors `cwd` on load and resume. Print errors distinguish retryable timeouts from certificate failures and unavailable models.
-- **Scope.** The three direct API routes retain stable per-conversation `x-session-id` headers. Google sign-in, cloud billing, hosted marketplaces, OAuth, shared servers, remote control, proprietary panels, voice and Gemini media slicing are excluded. Local Python workflows run ordinary scripts without the hosted agent budget API. No telemetry or OTLP exporter is included.
+- **Headless sessions, titles, and config.** `/config` adds `showHeadlessSessions` (`on` by default) to control whether unresumed headless CLI runs (`-p` / `--input-format stream-json`) appear in `/resume` and `agentview`, while exact `/resume <id>` and `--continue` remain unfiltered. Unresumed headless runs are always excluded from `@conversation:` completions, ACP `session/list`, and `agentview` search until promoted by an interactive or ACP turn. `/config` also adds opt-in `terminalTitle` (`off` by default; `agentStatus`, `sessionName`, `project`), with custom title scripts still taking precedence (including when paused via `/title off`). Status line and title script JSON now reports `model.id`, `model.display_name`, and `model.effort` (including from saved `model` objects in `settings.json`), and `orchestrator.planner` / `orchestrator.executor` match model IDs case-insensitively.
+- **Subagents, customizations, and worktrees.** Default local subagent nesting depth is now `5` (`DefaultDepth = 5`). Customization discovery enforces a 20,000-token budget that evicts skill, workflow, and subagent summaries before MCP tools within the same scope (preserving workspace before global precedence and skipping oversized items without dropping smaller items that still fit). `/fork` drops parent swarm/board/roster/headless state. `run_command` accepts `NotificationTimeoutSeconds` for background-command notices. `/add-dir` completion puts the typed directory first before subdirectories. Git worktree creation overrides repo-local diff/whitespace settings (`core.longpaths`, `diff.noprefix`, `diff.mnemonicPrefix`, `diff.submodule`, `apply.whitespace`), stops lingering child processes cleanly on cancellation, and cleans up partial worktree directories and branches on failure.
+- **Plugins and permissions.** Local Agent Plugins 1.1 supply `hooks.json` handlers (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`); interactive hook approval requires explicit `y`/`Y` (or `--yes`), modified hook files require re-review, and `/hooks` marks plugin handlers read-only. `plugin validate` now validates `auth.json` (strict JSON without comments/trailing commas, unknown fields, provider/OAuth2 rules) and `themes/*.json` (component counts, IDs, size limits, duplicate IDs, colors, wallpapers, and misplaced `theme/` dirs). Symlinked manifests and plugin/rule directories escaping the workspace or plugin root are rejected before reading. Rewritten tool inputs go through normal permissions and appear in ACP notifications. Explicit `ask` overrides saved `allow`, and launcher-variable commands (`HGMERGE`, `P4EDITOR`, `PYTHONUSERBASE`, etc.) require exact grants.
+- **MCP, ACP, and editing.** MCP HTTP validation rejects non-canonical URLs (embedded credentials, trailing empty port, non-ASCII host, fragments) without echoing URLs in errors and filters reserved/framing/oversized headers with a warning. MCP tool discovery disables uncomposed object tools whose `required` names missing/`null` properties without failing the server, strips undeclared `toolSummary` from `tools/call`, and preserves previous server status when a load is canceled. Settings, plugin manifests, and MCP configs accept JSONC (BOM, comments, trailing commas). ACP supports `session/list` (excluding unresumed headless runs), image-only prompts, and `cwd` on load/resume. `edit_file` rejects omitted/null replacements and preserves uniform line endings; `read_file` extracts local Office/OpenDocument text cleanly.
+- **Scope.** The three direct API routes retain stable per-conversation `x-session-id` headers. Google sign-in, cloud billing, hosted marketplaces, OAuth, shared servers, remote control, proprietary panels, voice, and Gemini media slicing are excluded. Local Python workflows run ordinary scripts without the hosted agent budget API. No telemetry or OTLP exporter is included.
 
 ## Local projects and settings
 
@@ -152,7 +152,7 @@ Start a named project with `slim-agy --project review`. Resume it in the same wo
 
 ## Request size and output limits
 
-Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,831 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 53.0%. Actual token counts depend on the model.
+Regular one-shot and interactive sessions start with **11 tool definitions**. The Windows offline wire test measured **3,879 bytes** for the Anthropic `tools` array, including its cache marker. That reduces the original 8,148-byte payload by 52.4%. Actual token counts depend on the model.
 
 The agent can call `load_tools` with `{"groups":["swarm","ask_question"]}`. Available groups are `search`, `artifacts`, `plan`, `subagent`, `swarm`, `mcp`, `web`, `ask_question`, `memory`, `remote`, and `extras`. The last group includes scheduling, transcript search, and review tools. Use `all` to load every available group. Branch workspaces use the existing subagent tools. Loaded groups append in a fixed order and persist when you resume the conversation. `--all-tools` advertises all available tools for the current run. Plan mode advertises only read-only planning tools. Existing permission, administrator, and adapter checks still apply.
 
@@ -271,5 +271,5 @@ go test -count=1 ./...
 
 ## Versioning & Disclaimer
 
-- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.4-slim.1` tracks upstream `1.6.4`).
+- Versions follow `<upstream-version>-slim.<patch>` (e.g., `1.6.5-slim.1` tracks upstream `1.6.5`).
 - This is an independent clean-room implementation for research and local API-key usage. **Not affiliated with, endorsed by, or sponsored by Google.** Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

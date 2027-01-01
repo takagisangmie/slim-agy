@@ -54,9 +54,36 @@ func (t *Task) statusHeaderLocked() string {
 	return fmt.Sprintf("TaskId=%s %s\n", t.ID, state)
 }
 
+func (ts *Tasks) TakeNotifications() []string {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	notices := ts.notices
+	ts.notices = nil
+	return notices
+}
+
+func (ts *Tasks) notifyAfter(t *Task, delay time.Duration) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-t.done:
+		return
+	case <-timer.C:
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	select {
+	case <-t.done:
+		return
+	default:
+	}
+	ts.notices = append(ts.notices, fmt.Sprintf("TaskId=%s still running after %s. Check with manage_task.", t.ID, delay))
+}
+
 type Tasks struct {
-	mu    sync.Mutex
-	items map[string]*Task
+	notices []string
+	mu      sync.Mutex
+	items   map[string]*Task
 }
 
 func (r *Runtime) newTask(ctx context.Context, daemon bool) (*Task, context.Context, func(error)) {
@@ -161,6 +188,9 @@ func workflowPython(configured string) (string, error) {
 	return "", errors.New("no embedded or system Python interpreter available")
 }
 func (r *Runtime) command(ctx context.Context, a Args, workflow bool) (Result, error) {
+	if a.NotificationTimeoutSeconds < 0 || a.NotificationTimeoutSeconds > 86400 {
+		return Result{}, fmt.Errorf("NotificationTimeoutSeconds must be between 0 and 86400")
+	}
 	var cmd *exec.Cmd
 	if workflow {
 		if (a.Script == "") == (a.ScriptPath == "") {
@@ -276,6 +306,9 @@ func (r *Runtime) command(ctx context.Context, a Args, workflow bool) (Result, e
 			t.cancel()
 			return Result{}, e
 		}
+	}
+	if a.NotificationTimeoutSeconds > 0 && !a.Sync {
+		go r.Tasks.notifyAfter(t, time.Duration(a.NotificationTimeoutSeconds)*time.Second)
 	}
 	if a.Sync {
 		<-t.done

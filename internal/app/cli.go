@@ -137,7 +137,7 @@ func parse(args []string, out io.Writer) (Options, []string, error) {
 	}
 	fs.Usage = func() {
 		fs.SetOutput(out)
-		fmt.Fprintln(out, "slim-agy [options] [prompt]\nCommands  auth login|status|logout, skills, plugin list|install|uninstall|enable|disable|import|validate, acp, sessions list, resume [--last|ID], fork [--last|ID], conversations list|clean|compact, mcp add|remove|list|enable|disable, agent|agents, models, usage, changelog, help")
+		fmt.Fprintln(out, "slim-agy [options] [prompt]\nCommands  auth login|status|logout, agentview [search], skills, plugin list|install|uninstall|enable|disable|import|validate, acp, sessions list, resume [--last|ID], fork [--last|ID], conversations list|clean|compact, mcp add|remove|list|enable|disable, agent|agents, models, usage, changelog, help")
 		fs.PrintDefaults()
 	}
 	var flags, rest []string
@@ -307,7 +307,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if err != nil {
 		if o.Print && !o.DisableSlash && len(rest) > 0 && isReadOnlyPrintSlash(strings.Join(rest, " ")) {
 			auth = credentials{Provider: "anthropic", Model: first(o.Model, "deepseek/deepseek-v4.1-flash"), Source: "none"}
-		} else if !o.Print && len(rest) > 0 && (rest[0] == "changelog" || rest[0] == "agent" || rest[0] == "agents") {
+		} else if !o.Print && len(rest) > 0 && (rest[0] == "changelog" || rest[0] == "agentview" || rest[0] == "agent" || rest[0] == "agents") {
 			auth = credentials{Provider: "anthropic", Model: first(o.Model, "deepseek/deepseek-v4.1-flash"), Source: "none"}
 		} else {
 			return err
@@ -372,6 +372,29 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			return err
 		}
 	}
+	resolveRole := func(name string) string {
+		for _, known := range []string{e.Config.Model, e.Model, e.Config.PlannerModel} {
+			if strings.EqualFold(name, known) {
+				return known
+			}
+		}
+		if name != "" && strings.EqualFold(name, e.Config.ModelDisplayName) {
+			return e.Config.Model
+		}
+		return name
+	}
+	if e.Config.Orchestrator.Planner != "" {
+		e.Config.PlannerModel = resolveRole(e.Config.Orchestrator.Planner)
+	}
+	if e.Config.Orchestrator.Executor != "" {
+		e.Config.Model = resolveRole(e.Config.Orchestrator.Executor)
+	}
+	if e.Effort == "" {
+		e.Effort = e.Config.Effort
+		if !slices.Contains([]string{"", "none", "low", "medium", "high", "xhigh", "max"}, e.Effort) {
+			return errors.New("invalid saved effort")
+		}
+	}
 	modelEnv := "ANTHROPIC_MODEL"
 	if auth.Provider != "anthropic" {
 		modelEnv = "OPENAI_MODEL"
@@ -409,6 +432,11 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	saved, err := e.Config.loadServers(root, mcpFile)
 	if err != nil {
 		return err
+	}
+	e.warning = func(msg string) { fmt.Fprintln(stderr, msg) }
+	for name, cfg := range e.Config.MCPServers {
+		cfg.Headers = e.cleanHeaders(cfg.Headers)
+		e.Config.MCPServers[name] = cfg
 	}
 	e.refreshPluginServers()
 	defer e.closeServers()
@@ -494,6 +522,8 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 			}
 			srv := acp.Server{Manager: m, Run: e.acpRun, Commands: e.acpCommands(), Tools: names, Cancel: func(id string) { r := e.runtime(id); r.CancelTasks(); r.CloseMCP() }}
 			return srv.Serve(ctx, in, out)
+		case "agentview":
+			return e.agentView(out, strings.Join(rest[1:], " "))
 		case "conversations", "sessions":
 			return e.manageConversations(rest[1:], o.Conversation, out)
 		case "mcp":
@@ -571,6 +601,7 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 		return e.repl(ctx, id, in, out, strings.Join(rest, " "))
 	}
 	if o.Print || len(rest) > 0 || o.Input == "stream-json" {
+		e.headless = true
 		defer e.leaveSession(id)
 		enc := json.NewEncoder(out)
 		one := func(prompt string) (turnErr error) {
@@ -792,6 +823,14 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 	sc.Buffer(nil, 16<<20)
 	sc.Split(splitInput)
 	ed := editor{reader: bufio.NewReader(in), root: e.Roots[0]}
+	ed.conversations = func() []string {
+		rows, _ := e.Manager.Store.Summaries(false)
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		return ids
+	}
 	input, tty := in.(*os.File)
 	if tty {
 		st, err := input.Stat()
@@ -816,6 +855,12 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		fmt.Fprint(out, "\x1b[?2004h")
 		defer fmt.Fprint(out, "\x1b[?2004l")
 	}
+	var titleActive bool
+	defer func() {
+		if titleActive {
+			fmt.Fprint(out, "\x1b[23;0t")
+		}
+	}()
 	var dialogMu sync.Mutex
 	e.Ask = func(msg string) (string, error) {
 		dialogMu.Lock()
@@ -859,6 +904,10 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		for _, notice := range e.runtime(id).Tasks.TakeNotifications() {
+			fmt.Fprintln(out, notice)
+		}
+		e.updateTitle(ctx, out, id, "idle", &titleActive)
 		prompt := paint(out, "1;36", "agy> ")
 		if colored(out) && os.Getenv("AGY_NO_STATUS") == "" {
 			if line, err := e.statusLine(ctx, id); err != nil {
@@ -904,6 +953,9 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 		select {
 		case <-interrupt:
 		default:
+		}
+		if line != "" && !strings.HasPrefix(line, "/") {
+			e.updateTitle(ctx, out, id, "working", &titleActive)
 		}
 		if strings.Contains(line, "\n") {
 			if runErr := e.runTurn(ctx, id, interrupt, func(turn context.Context) error { return e.streamTurn(turn, id, line, out) }); runErr != nil {
@@ -982,10 +1034,8 @@ func (e *Engine) repl(ctx context.Context, id string, in io.Reader, out io.Write
 				return err
 			}
 		case "/config", "/settings":
-			current := e.Auth
-			current.Model = e.Model
-			if err = current.status(out, e.Sandbox || e.Mode == "auto"); err != nil {
-				return err
+			if err = e.configReport(arg, out); err != nil {
+				fmt.Fprintln(out, safeField(err.Error()))
 			}
 		case "/logout":
 			if arg != "" && arg != "--global" {
@@ -1109,7 +1159,7 @@ func printTurnError(out io.Writer, err error) {
 }
 
 func versionLine() string {
-	return version.Version + " adds reviewed plugin hooks, safer edits, JSONC MCP configuration, per-session ACP directories and typed provider errors. Keeps Unicode clipboard support and stable x-session-id headers. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
+	return version.Version + " adds headless session filtering, opt-in terminal titles, depth-5 subagents, plugin auth/theme checks and MCP validation. Includes reviewed plugin hooks, safer edits, JSONC MCP configuration, per-session ACP directories and typed provider errors. Keeps Unicode clipboard support and stable x-session-id headers. Includes local --project and --new-project, safer permission grants, settings saves, plugin imports and session cancellation. Includes /teamwork multi-agent orchestration, Owl (/boost deepcoder/deepinvestigator), /review-agent, /grill-me, /learn, /goal continuation loop, /btw, /swarm board seq/mentions, local plugin lifecycle, multi-protocol responses API, and cache-aware compaction. Use /usage for local token totals."
 }
 
 func (e *Engine) printAgents(id string, out io.Writer) error {

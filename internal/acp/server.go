@@ -201,8 +201,38 @@ func (s Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		}
 		switch q.Method {
 		case "initialize":
-			ok(q.ID, obj{"_meta": obj{"commands": catalog, "tools": s.Tools}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "promptCapabilities": obj{"image": true}, "mcpCapabilities": obj{"http": false, "sse": false}, "_meta": obj{"toolCalls": true, "usage": true}, "sessionCapabilities": obj{"fork": obj{}, "resume": obj{}}}})
+			ok(q.ID, obj{"_meta": obj{"commands": catalog, "tools": s.Tools}, "protocolVersion": 1, "agentInfo": obj{"name": "slim-agy", "version": version.Version}, "agentCapabilities": obj{"loadSession": true, "promptCapabilities": obj{"image": true}, "mcpCapabilities": obj{"http": false, "sse": false}, "_meta": obj{"toolCalls": true, "usage": true}, "sessionCapabilities": obj{"list": obj{}, "fork": obj{}, "resume": obj{}}}})
 		case "initialized", "notifications/initialized":
+		case "session/list":
+			rows, err := s.Manager.Store.Summaries(false)
+			if err != nil {
+				fail(q.ID, -32603, "cannot list sessions")
+				continue
+			}
+			var filter string
+			if q.Params.Cwd != "" {
+				if !filepath.IsAbs(q.Params.Cwd) {
+					fail(q.ID, -32602, "invalid cwd")
+					continue
+				}
+				filter, err = security.PhysicalPath(q.Params.Cwd)
+				if err != nil {
+					fail(q.ID, -32602, "invalid cwd")
+					continue
+				}
+			}
+			result := []cascade.Summary{}
+			for _, row := range rows {
+				if filter != "" {
+					dir, err := security.PhysicalPath(row.Cwd)
+					if err != nil || dir != filter {
+						continue
+					}
+				}
+				row.Title = security.Redact(row.Title)
+				result = append(result, row)
+			}
+			ok(q.ID, obj{"sessions": result})
 		case "session/new":
 			id = cascade.ID()
 			known[id] = true

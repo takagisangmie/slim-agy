@@ -17,6 +17,7 @@ type environment struct {
 	Root, OS, Shell, Branch string
 	Rules                   []harness.Rule
 	Skills                  []skills.Skill
+	Catalog                 string
 }
 
 // Inspect HEAD without executing Git or following links outside the workspace.
@@ -80,7 +81,8 @@ func (e *Engine) environment(r *tools.Runtime) (environment, error) {
 		for _, dir := range assets.RuleDirs {
 			rules = append(rules, harness.PluginRules(dir, 16384)...)
 		}
-		h = environment{root, runtime.GOOS, tools.ShellPath(), branch(root), rules, r.Skills}
+		selected, catalog := e.customizations(r, assets)
+		h = environment{root, runtime.GOOS, tools.ShellPath(), branch(root), rules, selected, catalog}
 		if err = r.Record("environment", h); err != nil {
 			return environment{}, err
 		}

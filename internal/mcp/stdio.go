@@ -37,6 +37,7 @@ type object = map[string]any
 // A server has one reader and at most one call in flight. Notifications and
 // server pings may be interleaved with the response to that call.
 type Client struct {
+	specs    map[string]toolSpec
 	Proxy    *security.Proxy
 	http     httpSession
 	state    atomic.Value
@@ -299,6 +300,45 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	before := c.Status()
+	defer func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			c.current.Store(nil)
+			c.state.Store(before)
+		}
+	}()
+	if cfg.URL != "" {
+		if err := ValidateURL(cfg.URL); err != nil {
+			return nil, err
+		}
+		cfg.Headers, _ = FilterHeaders(cfg.Headers)
+	}
+	if method == "tools/call" {
+		args, _ := params["arguments"].(map[string]any)
+		name, _ := params["name"].(string)
+		_, seen := c.specs[name]
+		if _, ok := args["toolSummary"]; ok && !seen {
+			raw, err := c.callLocked(ctx, cfg, dir, env, "tools/list", object{})
+			if err != nil {
+				return nil, err
+			}
+			if _, err = c.discover(raw); err != nil {
+				return nil, err
+			}
+		}
+		var err error
+		if params, err = c.prepare(params); err != nil {
+			return nil, err
+		}
+	}
+	raw, err := c.callLocked(ctx, cfg, dir, env, method, params)
+	if err == nil && method == "tools/list" {
+		return c.discover(raw)
+	}
+	return raw, err
+}
+
+func (c *Client) callLocked(ctx context.Context, cfg Config, dir string, env []string, method string, params object) (json.RawMessage, error) {
 	if cfg.URL != "" {
 		return c.httpCall(ctx, cfg.URL, cfg.Headers, method, params)
 	}
@@ -351,12 +391,19 @@ func (c *Client) Call(ctx context.Context, cfg Config, dir string, env []string,
 		}
 	}
 	if c.refresh && method == "tools/call" {
-		if _, err := c.exchange(ctx, "tools/list", object{}); err != nil {
+		info, err := c.exchange(ctx, "tools/list", object{})
+		if err != nil {
 			if c.proc == nil {
 				c.state.Store("disconnected")
 				return nil, fmt.Errorf("%w during tools refresh: %w", ErrDisconnected, err)
 			}
 			return nil, fmt.Errorf("MCP refresh: %w", err)
+		}
+		if _, err = c.discover(info); err != nil {
+			return nil, err
+		}
+		if params, err = c.prepare(params); err != nil {
+			return nil, err
 		}
 	}
 	if method == "tools/call" || method == "tools/list" {

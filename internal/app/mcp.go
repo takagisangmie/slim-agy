@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
+
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,10 +50,7 @@ func validateServer(name string, c mcp.Config) error {
 		return errors.New("expected exactly one MCP command or URL")
 	}
 	if c.URL != "" {
-		u, err := url.Parse(c.URL)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
-			return errors.New("expected HTTP(S) endpoint without credentials")
-		}
+		return mcp.ValidateURL(c.URL)
 	} else if !slices.Contains([]string{"", "content-length", "ndjson"}, c.Framing) {
 		return errors.New("invalid MCP framing")
 	}
@@ -146,6 +143,13 @@ func (cfg *Settings) loadServers(root, file string) (servers, error) {
 	return saved, nil
 }
 
+func (e *Engine) cleanHeaders(headers map[string]string) map[string]string {
+	clean, dropped := mcp.FilterHeaders(headers)
+	if dropped > 0 && e.warning != nil {
+		e.warning(fmt.Sprintf("warning: ignored %d invalid, oversized or reserved MCP header(s)", dropped))
+	}
+	return clean
+}
 func registerHeaders(c mcp.Config) {
 	for k, v := range c.Headers {
 		key := strings.ToUpper(k)
@@ -176,6 +180,7 @@ func (e *Engine) refreshPluginServers() {
 		if cfg.Remote == nil {
 			cfg.Remote = map[string]string{}
 		}
+		c.Headers = e.cleanHeaders(c.Headers)
 		registerHeaders(c)
 		cfg.MCPServers[name] = c
 		cfg.Remote[name] = c.URL
@@ -305,6 +310,7 @@ func (e *Engine) manageServers(args []string, saved servers, path string, out io
 		if err := validateServer(name, c); err != nil {
 			return err
 		}
+		c.Headers = e.cleanHeaders(c.Headers)
 		saved[name] = c
 		b, err := json.Marshal(saved)
 		if err != nil {

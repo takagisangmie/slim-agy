@@ -192,7 +192,7 @@ func TestWorkflowPython(t *testing.T) {
 	check(t, e != nil, "oversize")
 }
 func TestAgentDepthAndCaps(t *testing.T) {
-	check(t, tools.CheckDepth(9, 0) == nil && tools.CheckDepth(10, 0) != nil && tools.CheckDepth(11, 0) != nil, "depth")
+	check(t, tools.CheckDepth(4, 0) == nil && tools.CheckDepth(5, 0) != nil && tools.CheckDepth(6, 0) != nil && tools.CheckDepth(9, 10) == nil, "depth")
 	r := runtimeAt(t)
 	r.Depth = 10
 	_, e := r.Execute(t.Context(), "invoke_subagent", []byte("{}"))

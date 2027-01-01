@@ -16,7 +16,7 @@ import (
 	"unicode"
 )
 
-var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /open /permissions /plan /plugin /plugins /projects /quit /quota /rename /review-agent /resume /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
+var commands = strings.Fields("/add-dir /agents /artifact /artifacts /boost /branches /btw /changelog /clear /compact /config /context /copy /cost /deepagent /diff /effort /exit /export /fork /goal /grill-me /help /history /hooks /last /learn /login /logout /mcp /memory /mode /model /new /open /permissions /plan /plugin /plugins /projects /quit /quota /rename /review-agent /resume /rewind /rules /settings /skills /status /steps /swarm /tasks /teamwork /teamwork-colosseum /teamwork-discover /teamwork-document /teamwork-lean /teamwork-orchestrator /teamwork-optimizer /teamwork-pipeline /teamwork-proof /teamwork-swe /thinking /title /undo /usage")
 
 // Use the first sentence in the user's own language without an extra model call.
 func localTitle(prompt string) string {
@@ -228,4 +228,27 @@ func (e *Engine) browseMCP(ctx context.Context, id, arg string, out io.Writer) e
 		fmt.Fprintln(out, plain(security.Redact(result.Text)))
 	}
 	return err
+}
+
+func (e *Engine) agentView(out io.Writer, filter string) error {
+	rows, err := e.Manager.Store.Summaries(filter == "" && permitted(e.Config.ShowHeadlessSessions))
+	if err != nil {
+		return err
+	}
+	found := 0
+	for _, row := range rows {
+		label := safeField(row.Title)
+		if filter != "" && !strings.Contains(strings.ToLower(label+" "+row.ID), strings.ToLower(filter)) {
+			continue
+		}
+		if row.Headless {
+			label += " [headless]"
+		}
+		fmt.Fprintln(out, strings.TrimSpace(row.ID+" "+label))
+		found++
+	}
+	if found == 0 {
+		fmt.Fprintln(out, "No saved sessions.")
+	}
+	return nil
 }

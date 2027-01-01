@@ -53,13 +53,14 @@ func splitInput(data []byte, eof bool) (int, []byte, error) {
 }
 
 type editor struct {
-	dialog  bool
-	pending func(bool) bool
-	reader  *bufio.Reader
-	history []string
-	root    string
-	roots   []string
-	skipLF  bool
+	conversations func() []string
+	dialog        bool
+	pending       func(bool) bool
+	reader        *bufio.Reader
+	history       []string
+	root          string
+	roots         []string
+	skipLF        bool
 }
 
 func (e *editor) remember(s string) {
@@ -93,11 +94,27 @@ func (e *editor) complete(line string) []string {
 		return nil
 	}
 	prefix := strings.TrimPrefix(line[start+1:], "\"")
+	if marker == "@" && strings.HasPrefix(prefix, "conversation:") && e.conversations != nil {
+		for _, id := range e.conversations() {
+			if strings.HasPrefix("conversation:"+id, prefix) {
+				found = append(found, line[:start]+"@conversation:"+id)
+			}
+		}
+		return found
+	}
 	if strings.HasPrefix(prefix, `~\`) {
 		prefix = strings.ReplaceAll(prefix, `\`, "/")
 	}
 	if prefix == "~" {
 		prefix = "~/"
+	}
+	if marker == " " && filepath.IsAbs(security.ExpandHome(prefix)) {
+		if st, err := os.Stat(security.ExpandHome(prefix)); err == nil && st.IsDir() {
+			found = append(found, line)
+			if !strings.HasSuffix(prefix, "/") && !strings.HasSuffix(prefix, `\`) {
+				prefix += "/"
+			}
+		}
 	}
 	dir, base := filepath.Split(prefix)
 	roots := e.roots
@@ -284,6 +301,8 @@ func (e *editor) read(out io.Writer, prompt string) (string, error) {
 				s := normalizePaste(b.String())
 				buf = append(buf, []rune(s)...)
 				pasted = true
+				index = len(e.history)
+				draft = string(buf)
 				matches = nil
 				fmt.Fprint(out, plain(s))
 			case "A", "B":

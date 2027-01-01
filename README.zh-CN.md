@@ -2,11 +2,11 @@
 
 [英文版](README.md) | [简体中文版](README.zh-CN.md)
 
-**`slim-agy`（`1.6.4-slim.1`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游至 `1.6.4` 的本地命令行改进。
+**`slim-agy`（`1.6.5-slim.1`）** 是一款零遥测、支持直接使用接口密钥的单文件编程助手，面向 Windows、macOS 和 Linux。它使用 Go 标准库独立实现（`CGO_ENABLED=0`），彻底移除全部遥测/OTLP 上报逻辑，不会向任何官方服务器发送后台数据，默认配置 `500000` 上下文窗口（支持 `--context-window` / `AGY_CONTEXT_WINDOW`）与 `131072` 最大输出（支持 `--max-tokens`）。本版同步了上游至 `1.6.5`（含 `1.6.4` 更新说明）的本地命令行改进。
 
 Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台的命令解释器、搜索和工作流支持见[平台差异](#平台差异)。
 
-同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.4-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
+同系列项目包括 [slim-cc](https://github.com/takagisangmie/slim-cc)（`2.1.351-slim.6`）、[slim-agy](https://github.com/takagisangmie/slim-agy)（`1.6.5-slim.1`）和 [slim-cdx](https://github.com/takagisangmie/slim-cdx)（`0.178.0-slim.5`）。
 
 ---
 
@@ -14,13 +14,13 @@ Windows 版内嵌经过 SHA-256 校验的 `rg.exe` 和 Python 3.13.3。各平台
 
 前往 [发布页](https://github.com/takagisangmie/slim-agy/releases) 下载对应平台单文件及同一版本的 `SHA256SUMS.txt`。
 
-| 平台 | 架构 | 下载文件 | 体积（`v1.6.4-slim.1`） |
+| 平台 | 架构 | 下载文件 | 体积（`v1.6.5-slim.1`） |
 |---|---|---|---:|
-| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.57 MiB |
-| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.42 MiB |
-| macOS | Intel | `slim-agy-darwin-amd64` | 10.17 MiB |
-| Linux | x86-64 | `slim-agy-linux-amd64` | 9.96 MiB |
-| Linux | ARM64 | `slim-agy-linux-arm64` | 9.25 MiB |
+| Windows | x64 | `slim-agy-windows-amd64.exe` | 24.66 MiB |
+| macOS | Apple Silicon | `slim-agy-darwin-arm64` | 9.50 MiB |
+| macOS | Intel | `slim-agy-darwin-amd64` | 10.26 MiB |
+| Linux | x86-64 | `slim-agy-linux-amd64` | 10.05 MiB |
+| Linux | ARM64 | `slim-agy-linux-arm64` | 9.31 MiB |
 
 ### macOS 与 Linux
 
@@ -120,14 +120,14 @@ slim-agy mcp remove docs
 
 在交互模式下，模型生成或命令运行期间按 Ctrl+C 可返回提示符。彩色终端会突出显示工具标题、步骤状态和 `/diff` 的统一差异。设置 `NO_COLOR` 可关闭着色，重定向与 JSON 输出会自动关闭着色。当文件已被外部修改或无法安全显示详细差异时，仍保留行数摘要。
 
-## 1.6.1–1.6.4 本地更新
+## 1.6.1–1.6.5 本地更新
 
-本机参照程序报告的版本为 `1.6.4`，内置更新记录最新一节为 `1.6.3`。该程序没有单列 `1.6.4` 的说明，下列内容按本仓实际实现和验证的行为整理。
+本机参照程序报告的版本为 `1.6.5`，内置更新记录最新一节为 `1.6.4`（该版本未单列 `1.6.5` 说明）。下列内容汇总本仓实际实现并验证的本地命令行、安全、插件、MCP、ACP 与运行时改进。
 
-- **插件与权限。** 支持读取 Agent Plugins 1.1 的 `hooks.json`，处理 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse` 和 `Stop`。请先检查显示的命令，再执行 `slim-agy plugin enable 名称 --yes`。标记为 `needs review` 的插件在确认前保持停用，钩子文件变化后须重新审核。`/hooks` 将插件钩子标为只读。钩子改写工具参数后，程序会按新参数检查权限并发送 ACP 通知。显式询问规则优先于已保存的允许规则。设置 `HGMERGE`、`P4EDITOR`、`PYTHONUSERBASE` 等启动变量的命令需要精确授权。
-- **编辑与工具。** `edit_file` 拒绝缺少替换字段或替换值为 `null` 的请求。需要删除时请显式传入 `"Replacement":""`。覆盖和编辑保留原文件统一的换行格式。`read_file` 默认省略行号，可用 `IncludeLineNumbers` 开启。支持在本地提取 DOCX、PPTX、XLSX、ODT、ODP 和 ODS 的文本，不运行宏或公式。读取 XLSX 可指定 `"SpreadsheetOptions":{"Sheet":"Prices","Range":"A1:C20"}`。压缩文件上限为 64 MiB，解压的 XML 和提取文本各限 16 MiB。
-- **会话与代理。** `/resume` 列出会话，`/resume 编号` 恢复指定会话，`/projects` 列出当前项目和最近使用的最多十个具名项目。`--no-server` 显式采用内置独立运行方式。`-i` 支持本地命令，兼容 Kitty 键盘协议的终端支持 Shift+Backspace。程序在本地根据首条请求生成标题并跳过问候语。`/grill-me` 按组提问并给出建议答案。压缩时保留需要重读的技能路径。相邻且可安全并行的工具最多同时运行 16 个。同批工具失败后跳过后续 `swarm_wait`。分支工作树复制本地改动时跳过嵌套仓库，启动失败时清理未使用的工作树。
-- **MCP 与 ACP。** 设置、插件清单和 MCP 配置支持 UTF-8 字节序标记、注释与尾逗号。工作区 `mcp_config.json` 可补充 `.mcp.json`。MCP 支持交互表单、排队取消和 HTTP/2 保活，拒绝网址跳转请求和无人值守表单。ACP 支持纯图片输入，加载和恢复会话时遵循 `cwd`。打印模式区分可重试的超时与不可重试的证书错误和模型不可用错误。
+- **无头会话过滤、终端标题与配置。** `/config` 新增 `showHeadlessSessions`（默认开启），用于控制未交互恢复的无头会话（`-p` 与 `--input-format stream-json`）是否出现在 `/resume` 和 `agentview` 中；精确 `/resume <id>` 与 `--continue` 保持不过滤。未恢复的无头会话始终不出现在 `@conversation:` 补全、ACP `session/list` 与 `agentview` 搜索中，直至在交互模式或 ACP 中继续对话。`/config` 新增可选 `terminalTitle`（默认关闭，支持 `agentStatus`、`sessionName`、`project`），自定义标题脚本仍优先（包括 `/title off` 暂停时）。状态栏与标题脚本 JSON 现输出 `model.id`、`model.display_name` 和 `model.effort`（支持 `settings.json` 中的对象式 `model` 配置），`orchestrator.planner` 与 `orchestrator.executor` 支持不区分大小写匹配模型 ID。
+- **子代理、定制预算与工作树。** 本地子代理默认最大嵌套深度调整为 `5`（`DefaultDepth = 5`）。定制项发现执行 20,000 词元预算，同作用域超限时先淘汰技能、工作流与子代理摘要再淘汰 MCP 服务（保持工作区优先于全局，并跳过放不下的大项而不丢弃后续可容纳的小项）。`/fork` 不再继承父会话的群组/协作板/名册/无头状态。`run_command` 支持 `NotificationTimeoutSeconds` 后台超时提醒。`/add-dir` 补全优先将已输入目录排在子目录之前。Git 工作树创建显式覆盖仓库级 diff/空白配置（`core.longpaths`、`diff.noprefix`、`diff.mnemonicPrefix`、`diff.submodule`、`apply.whitespace`），取消时及时终止残留子进程，失败时清理半成品目录与分支。
+- **插件与权限。** 支持 Agent Plugins 1.1 的 `hooks.json` 钩子；交互审核需显式输入 `y`/`Y`（或 `--yes`），钩子变更后须重新审核，`/hooks` 将插件钩子标为只读。`plugin validate` 新增 `auth.json` 严格校验（拒绝注释、尾逗号、未知字段及无效提供方/OAuth2 配置）与 `themes/*.json` 主题校验（计入组件统计，检查空 ID、超限体积、重复 ID、无效颜色、壁纸路径及错放的 `theme/` 目录）。越界符号链接清单与插件/规则目录在读取前即被拒绝。钩子改写工具参数后会重新经过权限检查并同步至 ACP 通知。显式询问规则优先于允许规则，启动变量命令需精确授权。
+- **MCP、ACP 与编辑。** MCP HTTP 校验拒绝非规范网址（含凭据、空尾端口、非 ASCII 主机、片段等）且错误不回显网址，同时过滤保留/帧头/超长请求头并告警。MCP 工具发现仅禁用 `required` 引用缺失或 `null` 属性的未组合对象工具而不影响同服务其他工具，调用时剥离未声明的 `toolSummary`，并在加载取消时保留原有连接状态。设置、插件清单与 MCP 配置支持 JSONC。ACP 新增 `session/list`（排除未恢复无头会话），支持纯图片输入及 `cwd`。`edit_file` 拒绝空/缺失替换并保留统一换行；`read_file` 支持本地提取 Office/OpenDocument 文本。
 - **同步范围。** 三种接口直连协议继续使用会话内稳定的 `x-session-id`。不包含谷歌账号登录、云端计费、托管插件市场、OAuth、共享服务、远程控制、专有界面、语音及 Gemini 媒体切片。本地工作流运行普通 Python 脚本，不提供托管代理的预算接口。保留零遥测，不包含 OTLP 导出器。
 
 ## 本地项目与配置
@@ -152,7 +152,7 @@ slim-agy mcp remove docs
 
 ## 请求体积与输出上限
 
-普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,831 字节**，比原先的 8,148 字节减少 53.0%。实际词元数量取决于模型。
+普通单次请求和交互会话默认只声明 **11 个工具**。在 Windows 离线测试中，发往模拟服务的 Anthropic `tools` 数组含缓存标记共 **3,879 字节**，比原先的 8,148 字节减少 52.4%。实际词元数量取决于模型。
 
 代理可调用 `load_tools`，例如传入 `{"groups":["swarm","ask_question"]}`。可选组包括 `search`、`artifacts`、`plan`、`subagent`、`swarm`、`mcp`、`web`、`ask_question`、`memory`、`remote` 和 `extras`。最后一组包含调度、会话检索和审阅工具。`all` 可加载全部可用组，分支工作区使用已有子代理工具。新组按固定顺序追加，恢复会话时保留加载顺序。`--all-tools` 仅在本次运行中声明所有可用工具。计划模式只声明允许在只读阶段使用的工具。权限、管理策略与适配器配置仍然生效。
 
@@ -271,5 +271,5 @@ go test -count=1 ./...
 
 ## 版本规范与免责声明
 
-- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.4-slim.1` 对应上游 `1.6.4`）。
+- 版本号采用 `<官方版本号>-slim.<修订号>`（例如 `1.6.5-slim.1` 对应上游 `1.6.5`）。
 - 本项目为面向研究与本地接口密钥使用的独立洁净室实现，**与 Google 无任何关联、背书或赞助关系**。源码采用 [MIT](LICENSE) 协议开源，Windows 内嵌第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

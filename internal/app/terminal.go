@@ -41,6 +41,20 @@ func expandReferences(ctx context.Context, r *tools.Runtime, line string) (strin
 		}
 		match := reference.FindStringSubmatch(token)
 		path := security.ExpandHome(first(match[2], match[3]))
+		if id, ok := strings.CutPrefix(path, "conversation:"); ok && r.Manager != nil {
+			rows, listErr := r.Manager.Store.Summaries(false)
+			if listErr != nil {
+				err = listErr
+				return token
+			}
+			for _, row := range rows {
+				if row.ID == id {
+					return fmt.Sprintf("%s<conversation id=%q title=%q/>", match[1], id, security.Redact(row.Title))
+				}
+			}
+			err = fmt.Errorf("unknown interactive conversation %q", id)
+			return token
+		}
 		arg, _ := json.Marshal(map[string]string{"Path": path})
 		var result tools.Result
 		result, err = r.Execute(ctx, "read_file", arg)
@@ -296,6 +310,11 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		}
 	case "/rename", "/title":
 		title := strings.TrimSpace(arg)
+		if cmd == "/title" && first(e.Config.TitleLine.Command, e.Config.TerminalTitle.Command) != "" && (title == "off" || title == "on") {
+			e.titlePaused = title == "off"
+			fmt.Fprintln(out, "Title script", title)
+			return true, nil
+		}
 		if title == "" {
 			cur := e.sessionTitle(*id)
 			if cur == "" {
@@ -450,20 +469,38 @@ func (e *Engine) local(ctx context.Context, id *string, cmd, arg string, out io.
 		}
 		hit := float64(u.CacheRead) * 100 / float64(max(1, u.Input+u.CacheRead))
 		fmt.Fprintf(out, "input=%d cache_read=%d output=%d cache_hit_rate=%.2f%%\n", u.Input, u.CacheRead, u.Output, hit)
-	case "/resume":
-		ids, err := e.Manager.Store.List()
+	case "/fork":
+		if arg != "" {
+			return true, errors.New("use /fork to branch the current conversation")
+		}
+		source := *id
+		child, err := e.Manager.ForkConversation(source)
 		if err != nil {
 			return true, err
 		}
+		if err = e.runtime(source).CopyArtifacts(e.runtime(child)); err != nil {
+			return true, err
+		}
+		if err = e.Manager.Store.Append(child, "fork", object{"source": source}); err != nil {
+			return true, err
+		}
+		if err = e.saveState(child); err != nil {
+			return true, err
+		}
+		e.leaveSession(source)
+		*id = child
+		fmt.Fprintln(out, "Forked session", child)
+	case "/resume":
 		if arg == "" {
-			if len(ids) == 0 {
-				fmt.Fprintln(out, "No saved sessions.")
-			}
-			for _, candidate := range ids {
-				fmt.Fprintln(out, candidate)
+			if err := e.agentView(out, ""); err != nil {
+				return true, err
 			}
 			fmt.Fprintln(out, "Use /resume ID or /resume --last.")
 			return true, nil
+		}
+		ids, err := e.Manager.Store.List()
+		if err != nil {
+			return true, err
 		}
 		if arg == "--last" && len(ids) > 0 {
 			arg = ids[0]
@@ -555,9 +592,7 @@ func (e *Engine) tryPrintSlash(ctx context.Context, id *string, prompt string, o
 		}
 		return true, json.NewEncoder(out).Encode(e.discoverAllSkills(*id))
 	case "/config", "/settings":
-		current := e.Auth
-		current.Model = e.Model
-		return true, current.status(out, e.Sandbox || e.Mode == "auto")
+		return true, e.configReport("", out)
 	case "/usage", "/quota":
 		return true, e.usage([]string{*id}, out)
 	case "/diff":

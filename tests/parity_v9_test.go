@@ -272,7 +272,7 @@ func TestV9LocalCommandsPrintSlashAndBTW(t *testing.T) {
 
 	// Test print-mode read-only slash commands without needing API call!
 	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/help"), "/teamwork"), "print /help")
-	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/changelog"), "1.6.4-slim.1"), "print /changelog")
+	check(t, strings.Contains(runCLINoAuth(t, root, "-p", "/changelog"), "1.6.5-slim.1"), "print /changelog")
 	check(t, strings.Contains(runCLINoAuth(t, root, "--output-format", "json", "-p", "/agents"), `"type":"result"`), "print json /agents")
 
 	var calls atomic.Int32

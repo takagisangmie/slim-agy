@@ -142,7 +142,9 @@ func (e *Engine) saveHooks(arg string) error {
 }
 
 func (e *Engine) statusLine(ctx context.Context, id string) (string, error) {
-	line := e.Config.StatusLine.Command
+	return e.runStatusCommand(ctx, id, e.Config.StatusLine.Command, "idle")
+}
+func (e *Engine) runStatusCommand(ctx context.Context, id, line, state string) (string, error) {
 	if line == "" || e.Sandbox || e.Mode != "accept-edits" || !e.Admin.tool("run_command") {
 		return "", nil
 	}
@@ -155,7 +157,7 @@ func (e *Engine) statusLine(ctx context.Context, id string) (string, error) {
 	defer cancel()
 	r := tools.New(e.Manager, id, e.State, e.Roots)
 	r.Record = nil
-	info := object{"session_id": id, "cwd": e.Roots[0], "model": e.Model, "mode": e.Mode, "sandbox": e.Sandbox || e.Mode == "auto", "vcs": object{"branch": branch(e.Roots[0])}}
+	info := e.scriptInfo(id, state)
 	if cascade.ValidID(id) {
 		for _, file := range []string{"wal.jsonl", "snapshot.json"} {
 			p := filepath.Join(e.Manager.Store.Root, id, file)

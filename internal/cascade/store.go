@@ -331,7 +331,25 @@ func (s *Store) Size(id string) (int64, time.Time, error) {
 
 // Cache only listing metadata. A resumed conversation always reloads its
 // complete history and permissions. Recheck both files for other writers.
+type Summary struct {
+	ID       string    `json:"sessionId"`
+	Title    string    `json:"title,omitempty"`
+	Cwd      string    `json:"cwd,omitempty"`
+	Updated  time.Time `json:"updatedAt"`
+	Headless bool      `json:"-"`
+}
+
+func Headless(steps []Step) bool {
+	for i := len(steps) - 1; i >= 0; i-- {
+		if steps[i].Role == "headless" {
+			return string(steps[i].Content) == "true"
+		}
+	}
+	return false
+}
+
 type listing struct {
+	summary Summary
 	files   [2]os.FileInfo
 	last    time.Time
 	present bool
@@ -362,10 +380,32 @@ func (s *Store) listing(id string) (listing, error) {
 	if err == nil && len(steps) > 0 {
 		next.present = true
 		next.last = steps[len(steps)-1].Time
+		row := Summary{ID: id, Updated: next.last, Headless: Headless(steps)}
+		for _, st := range steps {
+			switch st.Role {
+			case "title":
+				_ = json.Unmarshal(st.Content, &row.Title)
+			case "environment":
+				var env struct{ Root string }
+				if json.Unmarshal(st.Content, &env) == nil {
+					row.Cwd = env.Root
+				}
+			}
+		}
+		next.summary = row
 	}
 	return next, err
 }
 func (s *Store) List() ([]string, error) {
+	rows, err := s.Summaries(true)
+	var ids []string
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return ids, err
+}
+
+func (s *Store) Summaries(includeHeadless bool) ([]Summary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	es, e := os.ReadDir(s.Root)
@@ -375,8 +415,7 @@ func (s *Store) List() ([]string, error) {
 	if e != nil {
 		return nil, e
 	}
-	var ids []string
-	dates := map[string]time.Time{}
+	var rows []Summary
 	next := make(map[string]listing, len(es))
 	for _, ent := range es {
 		if ent.IsDir() && ValidID(ent.Name()) {
@@ -385,13 +424,12 @@ func (s *Store) List() ([]string, error) {
 				return nil, e
 			}
 			next[ent.Name()] = item
-			if item.present {
-				ids = append(ids, ent.Name())
-				dates[ent.Name()] = item.last
+			if item.present && (includeHeadless || !item.summary.Headless) {
+				rows = append(rows, item.summary)
 			}
 		}
 	}
 	s.listings = next
-	sort.SliceStable(ids, func(i, j int) bool { return dates[ids[i]].After(dates[ids[j]]) })
-	return ids, nil
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Updated.After(rows[j].Updated) })
+	return rows, nil
 }
